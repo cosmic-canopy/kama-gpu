@@ -1896,6 +1896,28 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       refused, not 6 and 3. Green: 6 and 3; the tests unchanged, 378 natively and 347, 351 and 351 on the web.
     - **COVERAGE.md 105 of 206,** lowered as a decision (`--lower-coverage`): `wgpuRenderPassEncoderAddRef` is no longer
       called, since no render pass is copied.
+
+    **Part 3 built on 2026-12-02:** `device.createComputePipelineAsync(descriptor:)`, `ComputePipelineRequest` and
+    `ComputePipelineStatus`; `RenderPipelineRequest` and `RenderPipelineStatus` (render's renamed); `PipelineError` with
+    `stages()`, each a `StageMessages` (`stage()`, `messages()`). The seam's slot and job carry either kind: a compute
+    job deep-copies its description (`copy_compute_description`, held to webgpu.h's sizes by `_Static_assert`s) and the
+    worker makes whichever pipeline its job names; on the web emdawnwebgpu's `createComputePipelineAsync` answers the
+    slot.
+    - **The cases** (`tests/src/compute.kama`, 7 more): a counting pipeline made asynchronously answers Ready and runs
+      3 x 2 x 4 workgroups, each once; a broken module's pipeline fails as a validation error carrying its one stage, the
+      compute stage, its message placed at line 2, column 7, and nothing but the module's own error in the channel; a
+      constant that is not a finite number fails the request at once in the package's words, nothing in the channel;
+      an asynchronous pipeline's constant reaches its shader. The render case's failure now also holds its stages to
+      vertex then fragment. The fact `abort-computepipelineasync` pins wgpu-native's abort, 41 facts.
+    - Green: 385 natively, debug, release and without DXC; 354 in Edge, 358 in Firefox and Chrome for Testing.
+      COVERAGE.md 106 of 206: `wgpuDeviceCreateComputePipelineAsync`, which the web leg calls.
+    - **Mutations: 9 of 10 caught** (kyoten's `.scratch/s55/gpu5/mutate3.py`, `webmutate3.py`), 9 natively: the job
+      making a render pipeline, a ready slot with no pipeline (both ending the process), the job's constants not copied
+      (caught only once the asynchronous constant's case was added), a caught error published as ready, the refusal
+      dropped, the compute stage named the vertex stage, the render stages reversed, the reason always internal, the
+      job never submitted (a hang, and its case's FAIL). **Not caught, equivalent on the measured legs, as render's is:**
+      in Edge, a failure answered before the compute stage's messages. Dawn answers a module's compilation info before a
+      pipeline of it fails, so the wait never waits. It stays, as decision 3 says.
     - **Mutations: 2 of 2 caught** natively (kyoten's `.scratch/s55/gpu5/mutate2.py`): `end()` handing the encoder back
       without ending the pass (53 cases failed), and the pass's handle holding no device, so a refusal inside it went
       unreported (4). The xfail's step itself was shown to fail with the encoder copyable again, in part 1.

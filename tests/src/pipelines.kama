@@ -23,7 +23,8 @@ import {
     gpu::ColorTargetState, gpu::VertexBufferLayout, gpu::VertexState, gpu::FragmentState, gpu::Layout,
     gpu::RenderPipelineDescriptor, gpu::RenderPipeline,
     gpu::ErrorScope, gpu::ErrorFilter, gpu::ScopePop, gpu::PopStatus, gpu::SamplerDescriptor, gpu::Sampler,
-    gpu::PipelineRequest, gpu::PipelineStatus, gpu::PipelineError, gpu::PipelineErrorReason, gpu::CompilationInfo,
+    gpu::RenderPipelineRequest, gpu::RenderPipelineStatus, gpu::PipelineError, gpu::PipelineErrorReason, gpu::StageMessages,
+    gpu::CompilationInfo,
     gpu::CompilationMessage, gpu::CompilationMessageKind,
     Verdicts, readOptions, compileWorkersAlive, pipelinesAlive, compilePause,
 };
@@ -84,10 +85,10 @@ type resource PipelineRun {
     Optional<ScopePop> printingPop = Optional::None;
     DynamicArray<string> printedWords;   // what the printing device's channel has held, across ticks
     // the asynchronous cases
-    Optional<PipelineRequest> asyncRequest = Optional::None;
+    Optional<RenderPipelineRequest> asyncRequest = Optional::None;
     Optional<RenderPipeline> asyncPipeline = Optional::None;
     Optional<ScopePop> around = Optional::None;        // a scope open around an asynchronous request
-    DynamicArray<PipelineRequest> many;                 // more requests than a pool's channel holds
+    DynamicArray<RenderPipelineRequest> many;                 // more requests than a pool's channel holds
     int64 aliveBefore = 0;
     Instant since = monotonicNow();   // when the stage began: natively a tick is no time at all, so the GPU's work is
                                       // waited for by the clock
@@ -542,7 +543,7 @@ type resource PipelineRun {
     unsafe fn void asyncFirst() {
         int64 before = compileWorkersAlive();
         this.found.add(name: "no compile isolate runs before a device's first asynchronous request", why: before == 0 ? "" : "${before} run");
-        Optional<PipelineRequest> asked = Optional::None;
+        Optional<RenderPipelineRequest> asked = Optional::None;
         match (this.device) {
             case Some(value: d): {
                 match (this.shaders) {
@@ -558,9 +559,9 @@ type resource PipelineRun {
 
     // Ready, with the device's isolates started by it, and Ready again when asked again.
     unsafe fn void awaitAsyncReady() {
-        PipelineStatus s = match (this.asyncRequest) {
+        RenderPipelineStatus s = match (this.asyncRequest) {
             case Some(value: r): r.poll();
-            case None: PipelineStatus::Pending;
+            case None: RenderPipelineStatus::Pending;
         };
         bool pending = match (s) { case Pending: true; case _: false; };
         if (pending && this.patient()) { return; }
@@ -584,9 +585,9 @@ type resource PipelineRun {
         if (workers != want && this.patient()) { return; }
         this.found.add(name: "the first asynchronous request starts the device's compile isolates natively, compileWorkers of them, and none on the web",
                        why: workers == want ? "" : "${workers} run, not ${want}");
-        PipelineStatus again = match (this.asyncRequest) {
+        RenderPipelineStatus again = match (this.asyncRequest) {
             case Some(value: r): r.poll();
-            case None: PipelineStatus::Pending;
+            case None: RenderPipelineStatus::Pending;
         };
         bool ready = match (again) { case Ready(pipeline: q): true; case _: false; };
         this.found.add(name: "a request answers Ready again once its pipeline is made", why: ready ? "" : "the second poll was not Ready");
@@ -638,7 +639,7 @@ type resource PipelineRun {
     // differ by leg: wgpu-native names the pipeline's label and the entry point, Dawn the entry point and its module, and
     // Firefox only that the stage did not match (it drops the cause), so its case holds the kind alone.
     unsafe fn void asyncMisused(int32 kind, int32 next) {
-        Optional<PipelineRequest> asked = Optional::None;
+        Optional<RenderPipelineRequest> asked = Optional::None;
         Optional<ScopePop> popped = Optional::None;
         match (this.device) {
             case Some(value: d): {
@@ -672,7 +673,7 @@ type resource PipelineRun {
     // The request Failed with a validation error naming `label` (and saying `says`); any scope around it caught nothing;
     // the channel holds nothing.
     unsafe fn void awaitAsyncFailed(const ref string name, const ref string label, const ref string says, int32 next) {
-        PipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: PipelineStatus::Pending; };
+        RenderPipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: RenderPipelineStatus::Pending; };
         PopStatus scoped = PopStatus::Ready(caught: Optional::None);
         match (this.around) { case Some(value: p): { scoped = p.poll(); } case None: { } };
         bool pending = match (s) { case Pending: true; case _: false; };
@@ -705,15 +706,16 @@ type resource PipelineRun {
     // A pipeline of a module with a WGSL error: the request carries the module's message, placed; the channel holds the
     // module's own error, which its creation reported.
     unsafe fn void awaitAsyncBroken() {
-        PipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: PipelineStatus::Pending; };
+        RenderPipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: RenderPipelineStatus::Pending; };
         bool pending = match (s) { case Pending: true; case _: false; };
         if ((pending || this.waited < QUIET) && this.patient()) { return; }
         string why = match (give s) {
             case Pending: "not answered";
             case Ready(pipeline: p): "it came Ready";
-            case Failed(error: e): placedAt(info: e.vertexMessages(), line: 2, column: 10);
+            case Failed(error: e): placedIn(error: e, stage: ShaderStage::Vertex, line: 2, column: 10)
+                                   + stagesSaid(error: e, want: "Vertex Fragment");
         };
-        this.found.add(name: "a failed asynchronous pipeline carries its stage's compilation message, placed at the WGSL's line and column", why: give why);
+        this.found.add(name: "a failed asynchronous pipeline carries its stage's compilation message, placed at the WGSL's line and column, its stages listed vertex then fragment", why: give why);
         Optional<DeviceErrors> got = this.drain();
         string heard = match (got) {
             case Some(value: errs): oneNaming(errs: errs, label: "broken stages", says: "");
@@ -731,7 +733,7 @@ type resource PipelineRun {
         match (this.device) {
             case Some(value: d): {
                 match (this.shaders) {
-                    case Some(value: m): { PipelineRequest dropped = d.createRenderPipelineAsync(descriptor: drawnDescriptor(shaders: m, kind: 0)); }
+                    case Some(value: m): { RenderPipelineRequest dropped = d.createRenderPipelineAsync(descriptor: drawnDescriptor(shaders: m, kind: 0)); }
                     case None: { }
                 };
             }
@@ -806,8 +808,8 @@ type resource PipelineRun {
     unsafe fn void awaitMany(const ref string name, int32 count, int32 next) {
         int32 ready = 0;
         int32 failed = 0;
-        foreach (const ref PipelineRequest r in this.many.iterConst()) {
-            PipelineStatus s = r.poll();
+        foreach (const ref RenderPipelineRequest r in this.many.iterConst()) {
+            RenderPipelineStatus s = r.poll();
             match (s) {
                 case Ready(pipeline: p): { ready = ready + 1; }
                 case Failed(error: e): { failed = failed + 1; }
@@ -831,7 +833,7 @@ type resource PipelineRun {
     // A request held while the device's last copy goes: natively its isolates stay for it.
     unsafe fn void pendingPastTheDevice() {
         compilePause(paused: true);
-        Optional<PipelineRequest> asked = Optional::None;
+        Optional<RenderPipelineRequest> asked = Optional::None;
         match (this.device) {
             case Some(value: d): {
                 match (this.shaders) {
@@ -859,7 +861,7 @@ type resource PipelineRun {
     }
 
     unsafe fn void awaitPastTheDevice() {
-        PipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: PipelineStatus::Pending; };
+        RenderPipelineStatus s = match (this.asyncRequest) { case Some(value: r): r.poll(); case None: RenderPipelineStatus::Pending; };
         bool pending = match (s) { case Pending: true; case _: false; };
         if (pending && this.patient()) { return; }
         string why = match (give s) {
@@ -1051,6 +1053,27 @@ fn string placedAt(const ref CompilationInfo info, isize line, isize column) {
     isize c0 = info.messages()[0].column();
     string w0 = info.messages()[0].message();
     return "${n} message(s), the first at ${l0}:${c0}: ${w0}";
+}
+
+// `placedAt` on `error`'s messages for `stage`, or that it lists none for it (AGENTS.gpu.md item 19, decision 2).
+fn string placedIn(const ref PipelineError error, ShaderStage stage, isize line, isize column) {
+    foreach (const ref StageMessages s in error.stages().iterConst()) {
+        if (s.stage() == stage) { return placedAt(info: s.messages(), line: line, column: column); }
+    }
+    return "the error lists no messages for that stage";
+}
+
+// "" when `error`'s stages are, in order, the names in `want` (Vertex, Fragment, Compute, spaced).
+fn string stagesSaid(const ref PipelineError error, const ref string want) {
+    string got = "";
+    foreach (const ref StageMessages s in error.stages().iterConst()) {
+        ShaderStage which = s.stage();
+        string name = which == ShaderStage::Vertex ? "Vertex" : which == ShaderStage::Fragment ? "Fragment"
+            : which == ShaderStage::Compute ? "Compute" : "?";
+        got = got.isEmpty() ? copy name : got + " " + name;
+    }
+    if (got == want) { return ""; }
+    return "; its stages are '" + got + "', not '" + want + "'";
 }
 
 // A pipeline of `descriptor`, handed back as a copy once the pipeline it was copied from is gone.

@@ -415,12 +415,14 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   - So a target or a constant cannot be written for a stage that is not there, and a part with no kind cannot be
     written either. webgpu.h's bindings start zero-filled, where a sample mask of 0 draws nothing, silently, on both
     legs. The package hands over every default itself.
-- **`device.createRenderPipelineAsync(descriptor:) -> PipelineRequest`,** polled to a `PipelineStatus`: `Pending`,
-  `Ready(pipeline)` (as often as asked, each a new reference) or `Failed(error)`.
+- **`device.createRenderPipelineAsync(descriptor:) -> RenderPipelineRequest`,** polled to a `RenderPipelineStatus`:
+  `Pending`, `Ready(pipeline)` (as often as asked, each a new reference) or `Failed(error)`.
   - **Its failure lands in the request alone,** never in the device's channel or a scope, as the browser's does, and
-    is never printed. A `PipelineError` (an `Error`) has `reason()` (`PipelineErrorReason`: `Validation` or
-    `Internal`), `message()`, and each stage module's compilation messages, `vertexMessages()` and
-    `fragmentMessages()`, placed in UTF-8 bytes of its WGSL. On the web a failure answers once those are in.
+    is never printed. A `PipelineError` (an `Error`), a render pipeline's or a compute pipeline's, as WebGPU's one
+    `GPUPipelineError` (AGENTS.gpu.md item 19, decision 2), has `reason()` (`PipelineErrorReason`: `Validation` or
+    `Internal`), `message()`, and `stages()`: each stage's `StageMessages`, its `stage()` (a `ShaderStage` of one) and
+    its module's `messages()`, placed in UTF-8 bytes of its WGSL. A render pipeline lists its vertex stage, then its
+    fragment stage if it has one. On the web a failure answers once those are in.
   - **Natively the package compiles on isolates of its own,** since wgpu-native's asynchronous call ends the process
     (a fact, below): `DeviceOptions.compileWorkers` of them (half the cores, at least 1), started by the device's first
     asynchronous request. A job is a deep copy of the description, holding a reference on each handle it names, so the
@@ -488,6 +490,11 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   error, on every leg; past maxBindGroups it is a validation error. An index at 2^31 or above is clamped, where
   emdawnwebgpu would hand a browser a negative number.
 - `ComputePipeline` is a copy-is-`AddRef` resource with `adopt` and `raw`.
+- **`device.createComputePipelineAsync(descriptor:) -> ComputePipelineRequest`,** polled to a `ComputePipelineStatus`
+  (`Pending`, `Ready(pipeline)`, `Failed(error)`), as a render pipeline's request is (item 19, decision 2): its failure
+  in the request alone, a `PipelineError` listing the compute stage's messages; natively compiled on the same isolates,
+  since wgpu-native's asynchronous call ends the process here too (a fact, below); a constant that is not a finite
+  number failing it at once, in the package's words.
 - **A pipeline constant that is not a finite number is refused in the package's words,** where a browser throws
   (decision 9). The pipeline handed back is made with no constant, naming an entry point no WGSL can declare, under a
   quiet section, so it is invalid, and a dispatch with it is an error of its own.
@@ -697,8 +704,8 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
 `tools/test.sh` is the gate. It runs:
 - `tools/check-bindings.sh`: the bindings, `TextureFormat` and `COVERAGE.md` against what the headers and the safe API
   make, the coverage rules on their fixture, and the constants;
-- `tools/check-facts.sh`: what wgpu-native does that the seam is built on, 40 facts, natively, its asynchronous
-  pipeline call's abort and its taking a colour target the fragment stage never writes among them;
+- `tools/check-facts.sh`: what wgpu-native does that the seam is built on, 41 facts, natively, its asynchronous
+  render and compute pipeline calls' aborts and its taking a colour target the fragment stage never writes among them;
 - `kama check` on the package and its tests;
 - `tests/`, one program run as a `std::app` `App`, a step a tick: 378 cases natively with a display, debug and release.
   Among them the compute cases (`tests/src/compute.kama`): `@kama/graphics`' scatter first, records written at the

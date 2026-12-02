@@ -535,6 +535,27 @@ static void abort_render_pipeline_async(void) {
     did_not_abort("creating a render pipeline asynchronously aborts");
 }
 
+static void on_compute_async(WGPUCreatePipelineAsyncStatus s, WGPUComputePipeline p, WGPUStringView m, void *u1, void *u2) {
+    (void)s; (void)p; (void)m; (void)u1; (void)u2;
+}
+
+// Not implemented in v29.0.1.1 either (GPU-5): the package compiles compute pipelines on its own isolates too.
+static void abort_compute_pipeline_async(void) {
+    WGPUDevice d = device_for(&g_a, 1);
+    WGPUShaderModule m = wgsl_module(d, "@compute @workgroup_size(1) fn main() { }\n", "facts");
+    WGPUComputePipelineDescriptor pd;
+    memset(&pd, 0, sizeof pd);
+    pd.compute.module = m;
+    pd.compute.entryPoint.data = "main";
+    pd.compute.entryPoint.length = 4;
+    WGPUCreateComputePipelineAsyncCallbackInfo ci;
+    memset(&ci, 0, sizeof ci);
+    ci.mode = WGPUCallbackMode_AllowSpontaneous;
+    ci.callback = on_compute_async;
+    wgpuDeviceCreateComputePipelineAsync(d, &pd, ci);
+    did_not_abort("creating a compute pipeline asynchronously aborts");
+}
+
 // ---- the program ---------------------------------------------------------------------------------------------------
 
 typedef struct { const char *name; void (*run)(void); } entry;
@@ -558,6 +579,7 @@ static const entry CASES[] = {
     { "abort-lostsubmit", abort_lost_submit },
     { "abort-compilationinfo", abort_compilation_info },
     { "abort-pipelineasync", abort_render_pipeline_async },
+    { "abort-computepipelineasync", abort_compute_pipeline_async },
 };
 
 int main(int argc, char **argv) {

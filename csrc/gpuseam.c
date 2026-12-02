@@ -1427,6 +1427,7 @@ WGPUTextureView gpuseam_texture_view_in(WGPUTexture texture, int32_t format) {
 struct gpuseam_pipeline {
     atomic_int state;               // PENDING, READY, FAILED or ABANDONED
     WGPURenderPipeline pipeline;    // READY: the slot's reference
+    WGPUComputePipeline compute;    // READY, a compute pipeline's slot: the slot's reference
     gpuseam_report error;           // FAILED: its kind and words, whole
 };
 
@@ -1442,6 +1443,7 @@ static gpuseam_pipeline *pipeline_new(void) {
 
 static void pipeline_free(gpuseam_pipeline *p) {
     if (p->pipeline != NULL) wgpuRenderPipelineRelease(p->pipeline);
+    if (p->compute != NULL) wgpuComputePipelineRelease(p->compute);
     free(p->error.message);
     free(p);
     atomic_fetch_sub_explicit(&g_pipelines_alive, 1, memory_order_relaxed);
@@ -1479,6 +1481,22 @@ static void on_pipeline(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline
                                                                                 : GPUSEAM_KIND_INTERNAL, message);
     pipeline_publish(p, GPUSEAM_FAILED);
 }
+
+// The same for a compute pipeline (GPU-5): emdawnwebgpu's createComputePipelineAsync answers its slot here.
+static void on_compute_pipeline(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message,
+                                void *u1, void *u2) {
+    (void)u2;
+    gpuseam_pipeline *p = (gpuseam_pipeline *)u1;
+    if (status == WGPUCreatePipelineAsyncStatus_Success && pipeline != NULL) {
+        p->compute = pipeline;
+        pipeline_publish(p, GPUSEAM_READY);
+        return;
+    }
+    if (pipeline != NULL) wgpuComputePipelineRelease(pipeline);
+    p->error = report_of(status == WGPUCreatePipelineAsyncStatus_ValidationError ? GPUSEAM_KIND_VALIDATION
+                                                                                : GPUSEAM_KIND_INTERNAL, message);
+    pipeline_publish(p, GPUSEAM_FAILED);
+}
 #else
 // A job: the description, deep-copied into one allocation with every array and string it points to, and a reference on
 // each handle it names, so the worker's copy outlives the caller's.
@@ -1489,6 +1507,8 @@ struct gpuseam_pipeline_job {
     WGPUShaderModule modules[2];        // references, or NULL
     WGPUPipelineLayout layout;          // a reference, or NULL for "auto"
     WGPURenderPipelineDescriptor d;     // pointing into `bytes`
+    WGPUComputePipelineDescriptor cd;   // a compute pipeline's (GPU-5), pointing into `bytes`, when `compute` is set
+    int compute;                        // 1: the job makes a compute pipeline from `cd`, not a render pipeline from `d`
     gpuseam_pipeline_job *next;         // in the device's overflow, once its channel was full
     _Alignas(16) unsigned char bytes[];
 };
@@ -1503,6 +1523,8 @@ _Static_assert(sizeof(WGPUVertexState) == 64, "WGPUVertexState changed: update c
 _Static_assert(sizeof(WGPUDepthStencilState) == 72, "WGPUDepthStencilState changed: update copy_description");
 _Static_assert(sizeof(WGPUVertexAttribute) == 32, "WGPUVertexAttribute changed: update copy_description");
 _Static_assert(sizeof(WGPUConstantEntry) == 32, "WGPUConstantEntry changed: update copy_description");
+_Static_assert(sizeof(WGPUComputePipelineDescriptor) == 80, "WGPUComputePipelineDescriptor changed: update copy_compute_description");
+_Static_assert(sizeof(WGPUComputeState) == 48, "WGPUComputeState changed: update copy_compute_description");
 
 // A bump allocator over one block; with no block it only measures.
 typedef struct { unsigned char *at; size_t used; } bump;
@@ -1585,6 +1607,16 @@ static void copy_description(bump *b, const WGPURenderPipelineDescriptor *src, W
     }
 }
 
+// The same for a compute pipeline's description: its label, its stage's entry point and constants.
+static void copy_compute_description(bump *b, const WGPUComputePipelineDescriptor *src, WGPUComputePipelineDescriptor *dst) {
+    *dst = *src;
+    dst->nextInChain = NULL;
+    dst->label = copy_view(b, src->label);
+    dst->compute.nextInChain = NULL;
+    dst->compute.entryPoint = copy_view(b, src->compute.entryPoint);
+    dst->compute.constants = copy_constants(b, src->compute.constants, src->compute.constantCount);
+}
+
 static void job_free(gpuseam_pipeline_job *j) {
     for (int i = 0; i < 2; i++) {
         if (j->modules[i] != NULL) wgpuShaderModuleRelease(j->modules[i]);
@@ -1646,6 +1678,55 @@ gpuseam_pipeline *gpuseam_pipeline_start(WGPUDevice device, gpuseam_state *state
     return p;
 }
 
+gpuseam_pipeline *gpuseam_compute_pipeline_start(WGPUDevice device, gpuseam_state *state,
+                                                 const WGPUComputePipelineDescriptor *d, const uint8_t *refusal,
+                                                 int32_t refusal_length, void **job) {
+    *job = NULL;
+    gpuseam_pipeline *p = pipeline_new();
+    if (p == NULL) return NULL;
+    if (refusal_length > 0) {   // refused before WebGPU is asked: failed at once, in the package's words
+        pipeline_fail(p, GPUSEAM_KIND_VALIDATION, (const char *)refusal, (size_t)refusal_length);
+        atomic_store_explicit(&p->state, GPUSEAM_FAILED, memory_order_release);
+        return p;
+    }
+#ifdef __EMSCRIPTEN__
+    (void)state;
+    WGPUCreateComputePipelineAsyncCallbackInfo ci;
+    memset(&ci, 0, sizeof ci);
+    ci.mode = WGPUCallbackMode_AllowSpontaneous;
+    ci.callback = on_compute_pipeline;
+    ci.userdata1 = p;
+    wgpuDeviceCreateComputePipelineAsync(device, d, ci);
+#else
+    bump measure = { NULL, 0 };
+    WGPUComputePipelineDescriptor scratch;
+    copy_compute_description(&measure, d, &scratch);
+    gpuseam_pipeline_job *j = (gpuseam_pipeline_job *)calloc(1, sizeof *j + measure.used);
+    if (j == NULL) {
+        static const char words[] = "out of memory for the pipeline's description";
+        pipeline_fail(p, GPUSEAM_KIND_OUT_OF_MEMORY, words, sizeof words - 1);
+        atomic_store_explicit(&p->state, GPUSEAM_FAILED, memory_order_release);
+        return p;
+    }
+    bump fill = { j->bytes, 0 };
+    copy_compute_description(&fill, d, &j->cd);
+    j->compute = 1;
+    j->slot = p;
+    gpuseam_state_hold(state);
+    j->state = state;
+    wgpuDeviceAddRef(device);
+    j->device = device;
+    j->modules[0] = d->compute.module;
+    j->modules[1] = NULL;
+    if (j->modules[0] != NULL) wgpuShaderModuleAddRef(j->modules[0]);
+    j->layout = d->layout;
+    if (j->layout != NULL) wgpuPipelineLayoutAddRef(j->layout);
+    atomic_fetch_add_explicit(&g_pipelines_alive, 1, memory_order_relaxed);
+    *job = j;
+#endif
+    return p;
+}
+
 int32_t gpuseam_pipeline_poll(gpuseam_pipeline *p) {
     return p == NULL ? GPUSEAM_FAILED : (int32_t)atomic_load_explicit(&p->state, memory_order_acquire);
 }
@@ -1654,6 +1735,12 @@ WGPURenderPipeline gpuseam_pipeline_handle(gpuseam_pipeline *p) {
     if (gpuseam_pipeline_poll(p) != GPUSEAM_READY || p->pipeline == NULL) return NULL;
     wgpuRenderPipelineAddRef(p->pipeline);
     return p->pipeline;
+}
+
+WGPUComputePipeline gpuseam_compute_pipeline_handle(gpuseam_pipeline *p) {
+    if (gpuseam_pipeline_poll(p) != GPUSEAM_READY || p->compute == NULL) return NULL;
+    wgpuComputePipelineAddRef(p->compute);
+    return p->compute;
 }
 
 int32_t gpuseam_pipeline_error_kind(gpuseam_pipeline *p) {
@@ -1699,7 +1786,10 @@ void gpuseam_pipeline_job_run(gpuseam_pipeline_job *j) {
         pipeline_free(p);
     } else {
         gpuseam_scope *sc = gpuseam_scope_push(j->state, j->device, GPUSEAM_FILTER_ANY);
-        WGPURenderPipeline made = wgpuDeviceCreateRenderPipeline(j->device, &j->d);
+        WGPURenderPipeline made = NULL;
+        WGPUComputePipeline madeCompute = NULL;
+        if (j->compute) madeCompute = wgpuDeviceCreateComputePipeline(j->device, &j->cd);
+        else made = wgpuDeviceCreateRenderPipeline(j->device, &j->d);
         int caught = 0;
         if (sc != NULL) {
             gpuseam_scope_pop(sc);
@@ -1713,9 +1803,11 @@ void gpuseam_pipeline_job_run(gpuseam_pipeline_job *j) {
         }
         if (caught) {
             if (made != NULL) wgpuRenderPipelineRelease(made);
+            if (madeCompute != NULL) wgpuComputePipelineRelease(madeCompute);
             pipeline_publish(p, GPUSEAM_FAILED);
         } else {
             p->pipeline = made;
+            p->compute = madeCompute;
             pipeline_publish(p, GPUSEAM_READY);
         }
     }

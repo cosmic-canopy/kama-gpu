@@ -119,6 +119,7 @@ import {
     gpu::native::computePassEncoderDispatchWorkgroups, gpu::native::computePassEncoderEnd,
     gpu::native::computePassEncoderRelease, gpu::native::commandEncoderCopyBufferToBuffer,
     gpu::native::WGPUComputePipelineDescriptor, gpu::native::WGPUComputePassDescriptor,
+    gpu::native::computePipelineStart, gpu::native::computePipelineHandle,
     window::Window, window::NativeWindow, window::NativeKind, window::Size,
 };
 
@@ -143,8 +144,9 @@ export {
     ColorWriteMask, VertexFormat, PrimitiveTopology, IndexFormat, FrontFace, CullMode, StencilOperation, BlendOperation,
     BlendFactor, VertexStepMode, PrimitiveState, MultisampleState, StencilFaceState, DepthStencilState, BlendComponent,
     BlendState, ColorTargetState, VertexBufferLayout, VertexState, FragmentState, Layout, RenderPipelineDescriptor,
-    RenderPipeline, PipelineRequest, PipelineStatus, PipelineError, PipelineErrorReason,
+    RenderPipeline, RenderPipelineRequest, RenderPipelineStatus, PipelineError, PipelineErrorReason, StageMessages,
     ComputeState, ComputePipelineDescriptor, ComputePipeline, ComputePassDescriptor, ComputePass,
+    ComputePipelineRequest, ComputePipelineStatus,
 };
 
 comptime int32 MESSAGE_BYTES = 512;
@@ -1299,7 +1301,7 @@ type resource Device implements Copyable<This>(bare: give) {
     // device's own isolates (`DeviceOptions.compileWorkers`), since wgpu-native's asynchronous call ends the process; a
     // pending request keeps them, and its device's state, alive. What the package refuses fails the request at once, in
     // its words (decision 9).
-    public unsafe fn PipelineRequest createRenderPipelineAsync(RenderPipelineDescriptor descriptor) {
+    public unsafe fn RenderPipelineRequest createRenderPipelineAsync(RenderPipelineDescriptor descriptor) {
         string refused = this.pipelineRefusal(descriptor: descriptor);
         LoweredPipeline lowered = LoweredPipeline.fromDescription(descriptor: descriptor);
         UnsafePtr job = null;
@@ -1311,7 +1313,7 @@ type resource Device implements Copyable<This>(bare: give) {
             case Some(value: f): Optional::Some(value: f.shader.compilationInfo());
             case None: Optional::None;
         };
-        return PipelineRequest.start(slot: slot, block: this.hold.raw(),
+        return RenderPipelineRequest.start(slot: slot, block: this.hold.raw(),
                                      vertexStage: descriptor.vertexState.shader.compilationInfo(),
                                      fragmentStage: give fragmentStage, pool: copy this.pool);
     }
@@ -1334,6 +1336,25 @@ type resource Device implements Copyable<This>(bare: give) {
         UnsafePtr substitute = deviceCreateComputePipeline(device: this.handle, descriptor: lowered.substitutePointer());
         quietEnd(device: this.handle);
         return ComputePipeline.fromDevice(raw: substitute, block: this.hold.raw());
+    }
+
+    // A compute pipeline made asynchronously (WebGPU's `createComputePipelineAsync`; AGENTS.gpu.md item 19), polled to
+    // `Ready` or `Failed` as a render pipeline's request is: its failure lands in the request alone, never in the
+    // device's channel, carrying the compute stage's messages; natively it compiles on the device's own isolates, since
+    // wgpu-native's asynchronous call ends the process; a constant that is not a finite number fails it at once, in the
+    // package's words (decision 9).
+    public unsafe fn ComputePipelineRequest createComputePipelineAsync(ComputePipelineDescriptor descriptor) {
+        string what = "the compute pipeline '" + descriptor.labelled + "'";
+        string refused = constantRefusal(names: descriptor.computeState.constantNames,
+                                         values: descriptor.computeState.constantValues, what: what);
+        LoweredCompute lowered = LoweredCompute.fromDescription(descriptor: descriptor);
+        UnsafePtr job = null;
+        UnsafePtr slot = computePipelineStart(device: this.handle, state: this.hold.raw(), descriptor: lowered.pointer(),
+                                              refusal: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
+                                              refusalLength: cast<int32>(refused.length()), job: addr(of: job));
+        if (job != null) { this.pool.derefMut().submit(job: CompileJob.make(job: job)); }
+        return ComputePipelineRequest.start(slot: slot, block: this.hold.raw(),
+                                            computeStage: descriptor.computeState.shader.compilationInfo(), pool: copy this.pool);
     }
 
     // Why the package refuses `descriptor` on this device, or "" (decision 9): a pipeline constant or a depth bias that
@@ -3386,7 +3407,7 @@ type resource RenderPipeline implements Copyable<This>(bare: give) {
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
 
     friend Device::createRenderPipeline[fromDevice];
-    friend PipelineRequest::poll[fromDevice];
+    friend RenderPipelineRequest::poll[fromDevice];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
@@ -3422,6 +3443,7 @@ type resource ComputeState {
 
     friend LoweredCompute::fromDescription[...];
     friend Device::createComputePipeline[...];
+    friend Device::createComputePipelineAsync[...];
 
     public ctor make(ShaderModule module, string entryPoint) {
         this.shader = give module;
@@ -3446,6 +3468,7 @@ type resource ComputePipelineDescriptor {
 
     friend LoweredCompute::fromDescription[...];
     friend Device::createComputePipeline[...];
+    friend Device::createComputePipelineAsync[...];
 
     public ctor make(Layout layout, ComputeState compute) {
         this.layoutChoice = give layout;
@@ -3463,6 +3486,7 @@ type resource LoweredCompute {
     string absent = "kama-gpu: a refused compute pipeline";   // no WGSL name: the substitute's entry point
 
     friend Device::createComputePipeline[pointer, substitutePointer];
+    friend Device::createComputePipelineAsync[pointer];
 
     public unsafe ctor fromDescription(const ref ComputePipelineDescriptor descriptor) {
         this.constants = DynamicArray.empty();
@@ -3501,6 +3525,7 @@ type resource ComputePipeline implements Copyable<This>(bare: give) {
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
 
     friend Device::createComputePipeline[fromDevice];
+    friend ComputePipelineRequest::poll[fromDevice];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
@@ -3655,35 +3680,51 @@ type resource CompilePool {
 // Why an asynchronous pipeline failed (WebGPU's `GPUPipelineErrorReason`).
 type enum PipelineErrorReason { Validation, Internal }
 
-// What a failed asynchronous pipeline's request answers (AGENTS.gpu.md item 12, decision 3, item 1): WebGPU's reason,
-// its words, and each stage module's compilation messages, placed in UTF-8 bytes of its WGSL, so a program sees where
-// its shader went wrong without asking again.
+// One stage's compilation messages in a failed asynchronous pipeline (AGENTS.gpu.md item 19, decision 2): which stage,
+// a `ShaderStage` of one, and its module's messages, placed in UTF-8 bytes of its WGSL.
+type resource StageMessages {
+    ShaderStage which;
+    CompilationInfo info;
+
+    friend RenderPipelineRequest::poll[make];
+    friend ComputePipelineRequest::poll[make];
+
+    ctor make(ShaderStage which, CompilationInfo info) {
+        this.which = which;
+        this.info = give info;
+    }
+    public const fn ShaderStage stage() { return this.which; }
+    public const fn const ref CompilationInfo messages() { return this.info; }
+}
+
+// What a failed asynchronous pipeline's request answers, a render pipeline's or a compute pipeline's, as WebGPU's one
+// `GPUPipelineError` (AGENTS.gpu.md item 12, decision 3, item 1; item 19, decision 2): WebGPU's reason, its words, and
+// each stage's compilation messages, placed in UTF-8 bytes of its WGSL, so a program sees where its shader went wrong
+// without asking again. One function reports any pipeline's failure, and no stage is asked for that a pipeline lacks.
 type resource PipelineError implements Error {
     PipelineErrorReason why;
     string words;
-    CompilationInfo vertexInfo;
-    CompilationInfo fragmentInfo;
+    DynamicArray<StageMessages> stageList;
 
-    friend PipelineRequest::poll[make];
+    friend RenderPipelineRequest::poll[make];
+    friend ComputePipelineRequest::poll[make];
 
-    unsafe ctor make(PipelineErrorReason why, string words, CompilationInfo vertexInfo, CompilationInfo fragmentInfo) {
+    unsafe ctor make(PipelineErrorReason why, string words, DynamicArray<StageMessages> stages) {
         this.why = why;
         this.words = give words;
-        this.vertexInfo = give vertexInfo;
-        this.fragmentInfo = give fragmentInfo;
+        this.stageList = give stages;
     }
     public const fn string message() { return copy this.words; }
     public const fn PipelineErrorReason reason() { return this.why; }
-    // The vertex stage module's messages.
-    public const fn const ref CompilationInfo vertexMessages() { return this.vertexInfo; }
-    // The fragment stage module's messages: none for a pipeline with no fragment stage.
-    public const fn const ref CompilationInfo fragmentMessages() { return this.fragmentInfo; }
+    // Each stage's messages, in the pipeline's order: a render pipeline's vertex stage, then its fragment stage if it has
+    // one; a compute pipeline's compute stage.
+    public const fn const ref DynamicArray<StageMessages> stages() { return this.stageList; }
 }
 
-type enum PipelineStatus { Pending, Ready(RenderPipeline pipeline), Failed(PipelineError error) }
+type enum RenderPipelineStatus { Pending, Ready(RenderPipeline pipeline), Failed(PipelineError error) }
 
 // A render pipeline asked for asynchronously (`device.createRenderPipelineAsync`), polled until it settles.
-type resource PipelineRequest {
+type resource RenderPipelineRequest {
     UnsafePtr slot;
     StateHold hold;                                // its device's state, for the pipeline it hands out
     CompilationRequest vertexStage;
@@ -3703,11 +3744,11 @@ type resource PipelineRequest {
 
     // Pending until the pipeline is made; then Ready with it, each poll a new reference, or Failed with WebGPU's reason,
     // its words and each stage's messages. On the web a failure answers once the stages' messages are in.
-    public unsafe const fn PipelineStatus poll() {
+    public unsafe const fn RenderPipelineStatus poll() {
         int32 s = pipelinePoll(slot: this.slot);
-        if (s == SEAM_PENDING) { return PipelineStatus::Pending; }
+        if (s == SEAM_PENDING) { return RenderPipelineStatus::Pending; }
         if (s == SEAM_READY) {
-            return PipelineStatus::Ready(pipeline: RenderPipeline.fromDevice(raw: pipelineHandle(slot: this.slot),
+            return RenderPipelineStatus::Ready(pipeline: RenderPipeline.fromDevice(raw: pipelineHandle(slot: this.slot),
                                                                          block: this.hold.raw()));
         }
         CompilationStatus v = this.vertexStage.poll();
@@ -3720,21 +3761,64 @@ type resource PipelineRequest {
             case Some(value: fs): match (fs) { case Pending: true; case _: false; };
             case None: false;
         };
-        if (vertexPending || fragmentPending) { return PipelineStatus::Pending; }
+        if (vertexPending || fragmentPending) { return RenderPipelineStatus::Pending; }
         PipelineErrorReason why = pipelineErrorKind(slot: this.slot) == SEAM_KIND_VALIDATION
             ? PipelineErrorReason::Validation : PipelineErrorReason::Internal;
         string words = this.slot == null ? "out of memory for the request"
             : textFrom(p: pipelineErrorMessage(slot: this.slot), length: pipelineErrorLength(slot: this.slot));
-        CompilationInfo vertexInfo = infoOf(status: give v);
-        CompilationInfo fragmentInfo = match (give f) {
-            case Some(value: fs): infoOf(status: give fs);
-            case None: CompilationInfo.make(messages: DynamicArray.empty());
+        DynamicArray<StageMessages> stages = DynamicArray.empty();
+        stages.add(item: StageMessages.make(which: ShaderStage::Vertex, info: infoOf(status: give v)));
+        match (give f) {
+            case Some(value: fs): { stages.add(item: StageMessages.make(which: ShaderStage::Fragment, info: infoOf(status: give fs))); }
+            case None: { }
         };
-        return PipelineStatus::Failed(error: PipelineError.make(why: why, words: give words, vertexInfo: give vertexInfo,
-                                                                fragmentInfo: give fragmentInfo));
+        return RenderPipelineStatus::Failed(error: PipelineError.make(why: why, words: give words, stages: give stages));
     }
 
-    unsafe ~PipelineRequest() { pipelineDrop(slot: this.slot); }
+    unsafe ~RenderPipelineRequest() { pipelineDrop(slot: this.slot); }
+}
+
+type enum ComputePipelineStatus { Pending, Ready(ComputePipeline pipeline), Failed(PipelineError error) }
+
+// A compute pipeline asked for asynchronously (`device.createComputePipelineAsync`; AGENTS.gpu.md item 19), polled until
+// it settles, as a render pipeline's request is.
+type resource ComputePipelineRequest {
+    UnsafePtr slot;
+    StateHold hold;                                // its device's state, for the pipeline it hands out
+    CompilationRequest computeStage;
+    Shared<CompilePool> pool;                      // natively, the isolates compiling it, held while it is pending
+
+    friend Device::createComputePipelineAsync[start];
+
+    unsafe ctor start(UnsafePtr slot, UnsafePtr block, CompilationRequest computeStage, Shared<CompilePool> pool) {
+        this.slot = slot;
+        this.hold = StateHold.make(block: block);
+        this.computeStage = give computeStage;
+        this.pool = give pool;
+    }
+
+    // Pending until the pipeline is made; then Ready with it, each poll a new reference, or Failed with WebGPU's reason,
+    // its words and the compute stage's messages. On the web a failure answers once those messages are in.
+    public unsafe const fn ComputePipelineStatus poll() {
+        int32 s = pipelinePoll(slot: this.slot);
+        if (s == SEAM_PENDING) { return ComputePipelineStatus::Pending; }
+        if (s == SEAM_READY) {
+            return ComputePipelineStatus::Ready(pipeline: ComputePipeline.fromDevice(raw: computePipelineHandle(slot: this.slot),
+                                                                                     block: this.hold.raw()));
+        }
+        CompilationStatus c = this.computeStage.poll();
+        bool computePending = match (c) { case Pending: true; case _: false; };
+        if (computePending) { return ComputePipelineStatus::Pending; }
+        PipelineErrorReason why = pipelineErrorKind(slot: this.slot) == SEAM_KIND_VALIDATION
+            ? PipelineErrorReason::Validation : PipelineErrorReason::Internal;
+        string words = this.slot == null ? "out of memory for the request"
+            : textFrom(p: pipelineErrorMessage(slot: this.slot), length: pipelineErrorLength(slot: this.slot));
+        DynamicArray<StageMessages> stages = DynamicArray.empty();
+        stages.add(item: StageMessages.make(which: ShaderStage::Compute, info: infoOf(status: give c)));
+        return ComputePipelineStatus::Failed(error: PipelineError.make(why: why, words: give words, stages: give stages));
+    }
+
+    unsafe ~ComputePipelineRequest() { pipelineDrop(slot: this.slot); }
 }
 
 // A stage's messages, once its module answered; none when it could not answer.

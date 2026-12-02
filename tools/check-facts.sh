@@ -99,5 +99,6 @@ aborts abort-submit "submitting a command buffer whose finish failed aborts" "Er
 aborts abort-lostsubmit "an empty submit to a destroyed device aborts" "Parent device is lost"
 aborts abort-compilationinfo "asking a shader module for its compilation info aborts" "not implemented"
 aborts abort-pipelineasync "creating a render pipeline asynchronously aborts" "not implemented"
+aborts abort-computepipelineasync "creating a compute pipeline asynchronously aborts" "not implemented"
 
 exit "$failed"

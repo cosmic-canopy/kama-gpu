@@ -303,6 +303,13 @@ gpuseam_pipeline *gpuseam_pipeline_start(WGPUDevice device, gpuseam_state *state
 int32_t gpuseam_pipeline_poll(gpuseam_pipeline *p);
 // READY: a new reference on the pipeline, for each call.
 WGPURenderPipeline gpuseam_pipeline_handle(gpuseam_pipeline *p);
+// A compute pipeline asked for asynchronously (GPU-5): the same slot, polled, its error read and dropped as a render
+// pipeline's; natively a job for the compile pool.
+gpuseam_pipeline *gpuseam_compute_pipeline_start(WGPUDevice device, gpuseam_state *state,
+                                                 const WGPUComputePipelineDescriptor *d, const uint8_t *refusal,
+                                                 int32_t refusal_length, void **job);
+// READY: a new reference on the compute pipeline, for each call.
+WGPUComputePipeline gpuseam_compute_pipeline_handle(gpuseam_pipeline *p);
 int32_t gpuseam_pipeline_error_kind(gpuseam_pipeline *p);
 int32_t gpuseam_pipeline_error_length(gpuseam_pipeline *p);
 const uint8_t *gpuseam_pipeline_error_message(gpuseam_pipeline *p);

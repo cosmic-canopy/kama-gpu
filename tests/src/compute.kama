@@ -8,7 +8,7 @@
 
 import {
     core::println,
-    std::collections::DynamicArray, std::memory::replace,
+    std::collections::DynamicArray, std::memory::replace, std::time::Instant, std::time::monotonicNow,
     gpu::Instance, gpu::AdapterOptions, gpu::AdapterRequest, gpu::AdapterStatus, gpu::PowerPreference,
     gpu::Device, gpu::Queue, gpu::DeviceRequest, gpu::DeviceStatus, gpu::GpuError, gpu::DeviceErrors,
     gpu::CommandEncoder, gpu::CommandBuffer, gpu::Buffer, gpu::BufferDescriptor, gpu::BufferUsage, gpu::BufferRead,
@@ -17,12 +17,14 @@ import {
     gpu::BufferBindingType, gpu::PipelineLayout, gpu::PipelineLayoutDescriptor, gpu::BindGroup, gpu::BindGroupDescriptor,
     gpu::BindingResource, gpu::BufferBinding, gpu::Layout,
     gpu::ComputeState, gpu::ComputePipelineDescriptor, gpu::ComputePipeline, gpu::ComputePassDescriptor, gpu::ComputePass,
+    gpu::ComputePipelineRequest, gpu::ComputePipelineStatus, gpu::PipelineError, gpu::StageMessages, gpu::CompilationMessage,
     Verdicts, readOptions,
 };
 export { ComputeRun };
 
 comptime int32 SETTLE = 60;   // the most ticks a case waits for an error the browser owes, or a map
 comptime int32 QUIET = 10;    // the ticks a case waits to see that no error comes
+comptime int64 ASYNC_WAIT_MS = 20000;   // natively a tick is no time: an asynchronous pipeline is waited for by the clock
 
 // The scatter's shape: 7 records of 48 words (192 bytes, GFX-21's record) into 100 slots, at slots out of order and at
 // both ends.
@@ -143,6 +145,36 @@ fn string oneValidation(const ref DeviceErrors errs, const ref string saying) {
     return "";
 }
 
+// "" when `error` is a validation error whose one stage is the compute stage, a message placed at line 2, column 7.
+fn string brokenSaid(const ref PipelineError error) {
+    bool validation = match (error.reason()) { case Validation: true; case _: false; };
+    if (!validation) { return "not a validation error: " + error.message(); }
+    isize n = error.stages().length();
+    if (n != 1) { return "${n} stage(s), not the compute stage alone"; }
+    foreach (const ref StageMessages s in error.stages().iterConst()) {
+        if (!(s.stage() == ShaderStage::Compute)) { return "its stage is not the compute stage"; }
+        isize m = s.messages().messages().length();
+        if (m == 0) { return "the compute stage has no message"; }
+        foreach (const ref CompilationMessage c in s.messages().messages().iterConst()) {
+            bool failing = match (c.kind()) { case Error: true; case _: false; };
+            if (failing && c.line() == 2 && c.column() == 7) { return ""; }
+        }
+        isize l0 = s.messages().messages()[0].line();
+        isize c0 = s.messages().messages()[0].column();
+        return "${m} message(s), the first at ${l0}:${c0}";
+    }
+    return "no stage";
+}
+
+// "" when `error` is the package's refusal of a constant that is not a finite number, a validation error.
+fn string refusedSaid(const ref PipelineError error) {
+    bool validation = match (error.reason()) { case Validation: true; case _: false; };
+    string words = error.message();
+    if (!validation) { return "not a validation error: ${words}"; }
+    if (!words.contains(substring: "not a finite number")) { return "its words are not the package's: ${words}"; }
+    return "";
+}
+
 // A storage buffer's binding layout seen by the compute stage.
 fn BindingLayout storageOf(BufferBindingType kind) {
     BufferBindingLayout l = BufferBindingLayout.make();
@@ -165,6 +197,8 @@ type resource ComputeRun {
     DynamicArray<uint32> wanted;                  // the words the read should hold
     Optional<ComputePipeline> refusedPipeline = Optional::None;   // the refused pipeline, and a group its layout takes
     Optional<BindGroup> refusedGroup = Optional::None;
+    Optional<ComputePipelineRequest> requested = Optional::None;   // an asynchronous compute pipeline being waited for
+    Instant since = monotonicNow();               // when the stage began
 
     public ctor make(bool adapterOptional) {
         this.optional = adapterOptional;
@@ -235,11 +269,24 @@ type resource ComputeRun {
         else if (this.stage == 81) { this.awaitRead(name: "a dynamic offset of 256 bytes moves a 16-byte binding there: the dispatch writes there and nowhere else", next: 82); }
         else if (this.stage == 82) { this.awaitNone(name: "and the dispatch with its offset is taken with no error", next: 83); }
         else if (this.stage == 83) { this.groupFar(next: 84); }
-        else if (this.stage == 84) { this.awaitOne(name: "a compute pass's bind group at index 2^31 is a validation error, not the end of the program", saying: "", next: 999); }
+        else if (this.stage == 84) { this.awaitOne(name: "a compute pass's bind group at index 2^31 is a validation error, not the end of the program", saying: "", next: 90); }
+        else if (this.stage == 90) { this.askCounting(next: 91); }
+        else if (this.stage == 91) { this.awaitAsyncReady(next: 92); }
+        else if (this.stage == 92) { this.awaitRead(name: "a compute pipeline made asynchronously answers Ready, and runs as one made at once: 3 x 2 x 4 workgroups, each once", next: 93); }
+        else if (this.stage == 93) { this.awaitNone(name: "and it is taken with no error", next: 94); }
+        else if (this.stage == 94) { this.askBroken(next: 95); }
+        else if (this.stage == 95) { this.awaitAsyncBroken(next: 96); }
+        else if (this.stage == 96) { this.askRefused(next: 97); }
+        else if (this.stage == 97) { this.awaitAsyncRefused(next: 98); }
+        else if (this.stage == 98) { this.askOverridden(next: 99); }
+        else if (this.stage == 99) { this.awaitAsyncOverridden(next: 100); }
+        else if (this.stage == 100) { this.awaitRead(name: "an asynchronous compute pipeline's constant sets the shader's override, its entry point and constants carried to where it is compiled", next: 101); }
+        else if (this.stage == 101) { this.awaitNone(name: "and it is taken with no error", next: 999); }
         return this.stage >= 999;
     }
 
-    unsafe fn void next(int32 to) { this.stage = to; this.waited = 0; }
+    unsafe fn void next(int32 to) { this.stage = to; this.waited = 0; this.since = monotonicNow(); }
+    unsafe fn bool patient() { return this.waited < SETTLE || this.since.elapsed().asMillis() < ASYNC_WAIT_MS; }
 
     unsafe fn void open() {
         Result<Instance, GpuError> made = Instance.make();
@@ -687,6 +734,163 @@ type resource ComputeRun {
         CommandEncoder after = give pass.end();
         this.unsent(enc: give after);
         this.next(to: next);
+    }
+
+    // The counting pipeline asked for asynchronously.
+    unsafe fn void askCounting(int32 next) {
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: countingWgsl(), label: "counting"), entryPoint: "main"));
+        cd.label(text: "counting, asked for asynchronously");
+        match (this.device) {
+            case Some(value: d): { this.requested = Optional::Some(value: d.createComputePipelineAsync(descriptor: give cd)); }
+            case None: { ComputePipelineDescriptor unused = give cd; }
+        };
+        this.next(to: next);
+    }
+
+    // Once the asynchronous pipeline is Ready: 3 x 2 x 4 workgroups dispatched with it, and read back.
+    unsafe fn void awaitAsyncReady(int32 next) {
+        ComputePipelineStatus s = match (this.requested) { case Some(value: r): r.poll(); case None: ComputePipelineStatus::Pending; };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (pending && this.patient()) { return; }
+        this.requested = Optional::None;
+        match (give s) {
+            case Ready(pipeline: p): {
+                DynamicArray<uint32> zero = filled(n: 4, value: 0);
+                Buffer outBuffer = this.buffer(size: 16, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                               label: "counted asynchronously", words: zero);
+                BindGroupDescriptor gd = BindGroupDescriptor.make(layout: p.getBindGroupLayout(index: 0));
+                gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy outBuffer)));
+                BindGroup g = this.group(descriptor: give gd);
+                this.dispatched(pipeline: p, group: g, x: 3, y: 2, z: 4, send: true);
+                DynamicArray<uint32> want = filled(n: 4, value: 0);
+                want[0] = 24;
+                want[1] = 3;
+                want[2] = 2;
+                want[3] = 4;
+                this.readBack(source: outBuffer, size: 16, want: give want, next: next);
+            }
+            case Failed(error: e): {
+                string words = e.message();
+                this.found.add(name: "a compute pipeline made asynchronously answers Ready", why: "it failed: " + words);
+                this.next(to: next + 2);
+            }
+            case Pending: {
+                this.found.add(name: "a compute pipeline made asynchronously answers Ready", why: "it never answered");
+                this.next(to: next + 2);
+            }
+        };
+    }
+
+    // A compute pipeline asked for asynchronously from a module with a WGSL error at line 2, column 7 (`nosuch`).
+    unsafe fn void askBroken(int32 next) {
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: "@compute @workgroup_size(1) fn main() {\n  _ = nosuch; }\n",
+                                                           label: "a broken compute stage"), entryPoint: "main"));
+        cd.label(text: "of a broken compute stage");
+        match (this.device) {
+            case Some(value: d): { this.requested = Optional::Some(value: d.createComputePipelineAsync(descriptor: give cd)); }
+            case None: { ComputePipelineDescriptor unused = give cd; }
+        };
+        this.next(to: next);
+    }
+
+    // The broken pipeline's request: Failed, a validation error, its one stage the compute stage, the module's message
+    // placed; and the channel holds only the module's own error, reported when it was made.
+    unsafe fn void awaitAsyncBroken(int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        ComputePipelineStatus s = match (this.requested) { case Some(value: r): r.poll(); case None: ComputePipelineStatus::Pending; };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if ((pending || this.waited < QUIET) && this.patient()) { return; }
+        this.requested = Optional::None;
+        string why = match (give s) {
+            case Pending: "not answered";
+            case Ready(pipeline: p): "it came Ready";
+            case Failed(error: e): brokenSaid(error: e);
+        };
+        this.found.add(name: "a failed asynchronous compute pipeline is a validation error carrying its one stage, the compute stage, and the module's message placed at the WGSL's line and column", why: give why);
+        Optional<DeviceErrors> got = this.drain();
+        string heard = match (got) {
+            case Some(value: errs): oneValidation(errs: errs, saying: "");
+            case None: "no device";
+        };
+        this.found.add(name: "and its failure lands in the request alone: the channel holds only the module's own error", why: give heard);
+        this.next(to: next);
+    }
+
+    // A compute pipeline asked for asynchronously with a constant that is not a finite number.
+    unsafe fn void askRefused(int32 next) {
+        ComputeState cs = ComputeState.make(module: this.shader(wgsl: overriddenWgsl(), label: "overridden"), entryPoint: "main");
+        cs.constant(name: "VALUE", value: 0.0 / 0.0);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto, compute: give cs);
+        cd.label(text: "a refused constant, asked for asynchronously");
+        match (this.device) {
+            case Some(value: d): { this.requested = Optional::Some(value: d.createComputePipelineAsync(descriptor: give cd)); }
+            case None: { ComputePipelineDescriptor unused = give cd; }
+        };
+        this.next(to: next);
+    }
+
+    unsafe fn void awaitAsyncRefused(int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        if (this.waited < QUIET) { return; }
+        ComputePipelineStatus s = match (this.requested) { case Some(value: r): r.poll(); case None: ComputePipelineStatus::Pending; };
+        this.requested = Optional::None;
+        string why = match (give s) {
+            case Pending: "not answered at once";
+            case Ready(pipeline: p): "it came Ready";
+            case Failed(error: e): refusedSaid(error: e);
+        };
+        Optional<DeviceErrors> got = this.drain();
+        string heard = match (got) {
+            case Some(value: errs): errs.isEmpty() ? "" : "the channel holds " + reportsSaid(errs: errs);
+            case None: "no device";
+        };
+        if (why.isEmpty()) { why = copy heard; }
+        this.found.add(name: "an asynchronous compute pipeline with a constant that is not a finite number fails at once, in the package's words, and nothing reaches the channel", why: give why);
+        this.next(to: next);
+    }
+
+    // The overridden pipeline, its constant 77, asked for asynchronously.
+    unsafe fn void askOverridden(int32 next) {
+        ComputeState cs = ComputeState.make(module: this.shader(wgsl: overriddenWgsl(), label: "overridden"), entryPoint: "main");
+        cs.constant(name: "VALUE", value: 77.0);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto, compute: give cs);
+        cd.label(text: "an overridden value, asked for asynchronously");
+        match (this.device) {
+            case Some(value: d): { this.requested = Optional::Some(value: d.createComputePipelineAsync(descriptor: give cd)); }
+            case None: { ComputePipelineDescriptor unused = give cd; }
+        };
+        this.next(to: next);
+    }
+
+    // Once it is Ready: 8 words written with it, each 77.
+    unsafe fn void awaitAsyncOverridden(int32 next) {
+        ComputePipelineStatus s = match (this.requested) { case Some(value: r): r.poll(); case None: ComputePipelineStatus::Pending; };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (pending && this.patient()) { return; }
+        this.requested = Optional::None;
+        match (give s) {
+            case Ready(pipeline: p): {
+                DynamicArray<uint32> zero = filled(n: 8, value: 0);
+                Buffer outBuffer = this.buffer(size: 32, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                               label: "overridden asynchronously", words: zero);
+                BindGroupDescriptor gd = BindGroupDescriptor.make(layout: p.getBindGroupLayout(index: 0));
+                gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy outBuffer)));
+                BindGroup g = this.group(descriptor: give gd);
+                this.dispatched(pipeline: p, group: g, x: 2, y: 1, z: 1, send: true);
+                this.readBack(source: outBuffer, size: 32, want: filled(n: 8, value: 77), next: next);
+            }
+            case Failed(error: e): {
+                string words = e.message();
+                this.found.add(name: "an asynchronous compute pipeline with a constant answers Ready", why: "it failed: " + words);
+                this.next(to: next + 2);
+            }
+            case Pending: {
+                this.found.add(name: "an asynchronous compute pipeline with a constant answers Ready", why: "it never answered");
+                this.next(to: next + 2);
+            }
+        };
     }
 
     unsafe fn void noEntry(int32 next) {

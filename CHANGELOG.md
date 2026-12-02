@@ -5,6 +5,11 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **New: `device.createComputePipelineAsync(descriptor:)`** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, decision
+  2, GPU-5's third part), polled to a `ComputePipelineStatus`, compiled natively on the package's own isolates as a
+  render pipeline is. **Changed:** `PipelineRequest` and `PipelineStatus` are `RenderPipelineRequest` and
+  `RenderPipelineStatus`, and a `PipelineError`, now of either kind, lists its stages' messages in `stages()`, each a
+  `StageMessages` naming its stage, in place of `vertexMessages()` and `fragmentMessages()`.
 - **Changed: a render pass holds its encoder** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, decision 3, GPU-5's
   second part), as a compute pass does: `beginRenderPass` takes the encoder and `pass.end()` hands it back. Write
   `RenderPass draw = give encoder.beginRenderPass(descriptor: …);` and `encoder = give draw.end();`. Recording on the

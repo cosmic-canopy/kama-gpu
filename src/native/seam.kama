@@ -17,7 +17,7 @@ export {
     createSurface, acquireSurface, presentSurface, textureViewIn, configureSurface, surfaceFormatTaken,
     createShaderModuleOf, freeBytes, compilationRequest, compilationPoll, compilationCount, compilationPlace,
     compilationTextLength, compilationText, compilationMessage, compilationDrop,
-    pipelineStart, pipelinePoll, pipelineHandle, pipelineErrorKind, pipelineErrorLength, pipelineErrorMessage, pipelineDrop,
+    pipelineStart, computePipelineStart, pipelinePoll, pipelineHandle, computePipelineHandle, pipelineErrorKind, pipelineErrorLength, pipelineErrorMessage, pipelineDrop,
     pipelineJobRun, pipelineJobCancel, compileEnqueue, compileReceived, compileOverflowTake, compileWorkerStarted,
     compileWorkerEnded, compilePaused,
 };
@@ -247,6 +247,9 @@ extern fn UnsafePtr gpuseam_pipeline_start(UnsafePtr device, UnsafePtr state, Un
                                            int32 refusal_length, UnsafePtr<UnsafePtr> job);
 extern fn int32 gpuseam_pipeline_poll(UnsafePtr p);
 extern fn UnsafePtr gpuseam_pipeline_handle(UnsafePtr p);
+extern fn UnsafePtr gpuseam_compute_pipeline_start(UnsafePtr device, UnsafePtr state, UnsafePtr d, UnsafeConstPtr<uint8> refusal,
+                                                   int32 refusal_length, UnsafePtr<UnsafePtr> job);
+extern fn UnsafePtr gpuseam_compute_pipeline_handle(UnsafePtr p);
 extern fn int32 gpuseam_pipeline_error_kind(UnsafePtr p);
 extern fn int32 gpuseam_pipeline_error_length(UnsafePtr p);
 extern fn UnsafeConstPtr<uint8> gpuseam_pipeline_error_message(UnsafePtr p);
@@ -265,6 +268,12 @@ unsafe fn UnsafePtr pipelineStart(UnsafePtr device, UnsafePtr state, UnsafePtr d
     return gpuseam_pipeline_start(device: device, state: state, d: descriptor, refusal: refusal,
                                   refusal_length: refusalLength, job: job);
 }
+unsafe fn UnsafePtr computePipelineStart(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor,
+                                         UnsafeConstPtr<uint8> refusal, int32 refusalLength, UnsafePtr<UnsafePtr> job) {
+    return gpuseam_compute_pipeline_start(device: device, state: state, d: descriptor, refusal: refusal,
+                                          refusal_length: refusalLength, job: job);
+}
+unsafe fn UnsafePtr computePipelineHandle(UnsafePtr slot) { return gpuseam_compute_pipeline_handle(p: slot); }
 unsafe fn int32 pipelinePoll(UnsafePtr slot) { return gpuseam_pipeline_poll(p: slot); }
 unsafe fn UnsafePtr pipelineHandle(UnsafePtr slot) { return gpuseam_pipeline_handle(p: slot); }
 unsafe fn int32 pipelineErrorKind(UnsafePtr slot) { return gpuseam_pipeline_error_kind(p: slot); }

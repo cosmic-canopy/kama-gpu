@@ -99,7 +99,7 @@ workgroup memory is stated and pinned, not fixed. Its parts, each test-first:
 1. `copyBufferToBuffer`, compute pipelines made at once, `Layout::Auto` and `getBindGroupLayout`, the compute pass
    holding its encoder, and its dispatches, the scatter first (**built**, item 19);
 2. the render pass moved to that shape, `@kama/graphics` ported in a commit of its own (**built**, item 19);
-3. the asynchronous compute pipeline, in decision 2's types, render's renamed;
+3. the asynchronous compute pipeline, in decision 2's types, render's renamed (**built**, item 19);
 4. storage textures written and read by compute, every access, and decision 4's fact.
 
 <a id="dispatch-parity"></a>
