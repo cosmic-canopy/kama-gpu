@@ -90,7 +90,37 @@ exactly, on both legs.
 The changed records and their slots go up in one write, and a dispatch places each in the instance buffer, as Bevy's
 sparse upload and Unity's Entities Graphics `SparseUploader` do. So the scatter's case, records written into a storage
 buffer at the slots a second buffer names, read back exactly, is the row's first, beside its own coverage of WebGPU's
-compute surface. Its questions are laid out from WebGPU's description and asked when the row starts.
+compute surface.
+
+**Its four questions are decided** (kyoten's owner, 2026-12-02; [AGENTS.gpu.md](AGENTS.gpu.md) item 19, with what was
+measured): `copyBufferToBuffer` comes forward from GPU-8; requests and statuses per pipeline kind, render's renamed,
+and one `PipelineError` listing each stage's messages; a pass holds its encoder, for both kinds; and natively unzeroed
+workgroup memory is stated and pinned, not fixed. Its parts, each test-first:
+1. `copyBufferToBuffer`, compute pipelines made at once, `Layout::Auto` and `getBindGroupLayout`, the compute pass
+   holding its encoder, and its dispatches, the scatter first;
+2. the render pass moved to that shape, `@kama/graphics` ported in a commit of its own;
+3. the asynchronous compute pipeline, in decision 2's types, render's renamed;
+4. storage textures written and read by compute, every access, and decision 4's fact.
+
+<a id="dispatch-parity"></a>
+## GPU-20: what a dispatch or a draw takes natively that WebGPU refuses
+
+**Found** by GPU-5's probe (kyoten's fifty-fifth session, 2026-12-02; AGENTS.gpu.md item 19), on wgpu-native v29.0.1.1
+and in Firefox 160, whose WebGPU is wgpu's, against Dawn in Edge 157 and Chrome for Testing 157:
+- **Writable aliasing:** two `read_write` storage bindings of one buffer whose ranges overlap, in one dispatch. WebGPU
+  refuses it ("Encoder bind groups alias a writable resource"); wgpu-core has no such check, so natively and in Firefox
+  the dispatch runs and its result is a race. A `read_write` and a read-only binding of one buffer are refused
+  everywhere, as a usage conflict, overlapping or not. The same hole is in a render pass's draws.
+- **Workgroup storage past the limit:** a compute shader declaring more workgroup memory than the device's
+  maxComputeWorkgroupStorageSize (32 KiB against the default 16 KiB). Dawn refuses the pipeline and says the adapter
+  offers 32 KiB if asked; wgpu-core never reads the limit, so natively and in Firefox the pipeline is made and runs.
+  wgpu-core does not hold a workgroup size set by an `override` to the limits either.
+
+Decision 10 says both are refused on both legs, in the package's words. The package knows a bind group's buffers and
+ranges and, for a layout it made, which bindings are writable, so it can refuse the first at the dispatch or the draw;
+a layout read from the shader (`Layout::Auto`) does not say, so the row decides whether the package reads the binding
+kinds from the WGSL or states the gap for auto layouts. The second needs the shader's workgroup storage, which only
+its WGSL says. Measured when the row starts: what wgpu-native does with a workgroup size past the limits.
 
 <a id="queries"></a>
 ## GPU-6: queries and timestamps
@@ -110,9 +140,10 @@ whether the safe API offers it, and how, on each leg.
 ## GPU-8: the rest of webgpu.h
 
 COVERAGE.md's remaining rows, once GPU-5 to GPU-7 have taken theirs:
-- the copies: buffer to buffer, buffer to texture and texture to texture, each from WebGPU's description, and
-  `copyTextureToBuffer` taking it too in place of its narrow call (`writeTexture` and its two descriptions,
-  AGENTS.gpu.md item 14, came forward from this row);
+- the copies: buffer to texture and texture to texture, each from WebGPU's description, and `copyTextureToBuffer`
+  taking it too in place of its narrow call (`writeTexture` and its two descriptions, AGENTS.gpu.md item 14, and
+  `copyBufferToBuffer`, item 19, came forward from this row);
+- `clearBuffer`, whose size of 0 wgpu-native panics on (`lib.rs:1294`) where WebGPU takes it;
 - mapped writes and `mappedAtCreation`;
 - labels on every handle, and debug groups and markers;
 - external textures;
@@ -168,6 +199,12 @@ shaders), and this row follows its answer.
   asked for the adapter's.
 - **The native handles a vendor upscaler needs** (the raw Vulkan or D3D12 device) are not in v29 or in #630, which adds
   Metal's only. They are one more C API addition, by the same path.
+- **Workgroup memory zeroed natively** (AGENTS.gpu.md item 19, decision 4): wgpu-native makes every compute pipeline
+  with wgpu's `zero_initialize_workgroup_memory` off (`lib.rs:2073`, a `TODO(wgpu.h)`), where WGSL and every browser
+  zero it, and `wgpu.h` has no switch. The PR the owner shaped: a `WGPUComputeStateExtras` with
+  `zeroInitializeWorkgroupMemory`, its default unchanged, as `WGPUPrimitiveStateExtras` carries native settings; the
+  package then sets it on every compute pipeline, so a shader written to WebGPU's rule reads zero natively too.
+  Drafted for the owner to post when this row's source build comes, or sooner if a program needs it.
 
 <a id="format-capabilities"></a>
 ## GPU-17: a texture format's capabilities natively

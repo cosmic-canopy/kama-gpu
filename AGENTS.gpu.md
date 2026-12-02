@@ -1780,6 +1780,76 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       one would end the process. The other is a known loss asked again, which is equivalent: the creation reports the
       loss again, at the cost of one more encoder, as item 13's eighth was.
 
+19. **Decided on 2026-12-02, before it was built: compute (GPU-5)** (kama 0.9.1033), pulled forward by `@kama/graphics`'
+    GFX-21, whose engine surface uploads changed instance records through a compute scatter. Asked at kyoten's
+    fifty-fifth session's start, read first at source: the package; wgpu-native v29.0.1.1 (`src/lib.rs`,
+    `src/unimplemented.rs`, `ffi/wgpu.h`) and wgpu at v29.0.1; emdawnwebgpu (Dawn v20260423.175430, its
+    `library_webgpu.js`); Bevy's `sparse_buffer_update.wesl` (`5c485c4`) and Unity's Entities Graphics 1.5.0
+    `SparseUploader`. Already decided: compute pipelines get render's pair (item 12, decision 2), made at once and
+    asynchronously, natively on the package's isolates, since wgpu-native's `wgpuDeviceCreateComputePipelineAsync` is
+    `unimplemented!()` too (`unimplemented.rs:66-73`).
+    1. **`copyBufferToBuffer` comes forward from GPU-8** (the owner: "A"): no storage buffer can be read back without
+       it, since WebGPU lets `MapRead` join `CopyDst` alone. WebGPU's call with its five values, `encoder.copyBufferToBuffer(
+       source:, sourceOffset:, destination:, destinationOffset:, size:)`, offsets and size clamped past 2^53 - 1 as
+       every other is. `clearBuffer` stays in GPU-8: natively it panics on a size of 0 (`lib.rs:1294`), which WebGPU
+       takes. Set aside: reading back through a storage texture, a stopgap that leaves programs no way to read a
+       storage buffer.
+    2. **The asynchronous request and its error** (the owner: "A", after asking "is there precedence here? is that the
+       production answer?"). Checked: WebGPU types the result per kind (`Promise<GPUComputePipeline>`,
+       `Promise<GPURenderPipeline>`) and shares one `GPUPipelineError`; webgpu.h types each callback per kind and
+       shares one `WGPUCreatePipelineAsyncStatus` and a message (`webgpu.h:363, 909-911`); Dawn's C++ mirrors it. No
+       peer has an error type per kind, and this package's per-stage messages are its own (item 12, decision 3). So:
+       `RenderPipelineRequest` and `RenderPipelineStatus` (render's renamed) and `ComputePipelineRequest` and
+       `ComputePipelineStatus`, so a compute pipeline never comes out of a render request; one `PipelineError` for
+       both, with `reason()`, `message()` and `stages()`, each stage's compilation messages, each naming its stage, so
+       nothing is asked of a stage a pipeline lacks and one function reports any pipeline's failure.
+       `vertexMessages()` and `fragmentMessages()` go. Set aside: an error type per kind; one error with
+       `messages(stage:)`, which answers nothing in silence for a stage it lacks.
+    3. **A pass holds its encoder** (the owner: "A"): `beginComputePass` and `beginRenderPass` take the encoder, and a
+       pass's `end()` hands it back, so recording on the encoder while a pass is open, or finishing it with one open,
+       does not compile. Neither the encoder nor a pass is copyable. Rust's wgpu does this with a borrow; Dawn,
+       wgpu-native and the browser check at run time, an error at `finish` (measured on every leg). A kama sketch on
+       kyoten's pin compiled the shape and refused five misuses at compile time (kyoten's `.scratch/s55/gpu5/sketch/`):
+       a copy beside an open pass, `finish` with a pass open, two passes open, a pass not ended on one branch, a pass
+       copied. kama refuses `give this.encoder` in a type with a destructor, so a pass's backend handle is released by
+       a field of its own. Set aside: WebGPU's run-time rule alone.
+    4. **Workgroup memory natively: stated, not fixed, for now** (the owner, after asking what upstream means, whether
+       it is a bug or a preference, whether people build or fork wgpu-native, and what people do: "do we need this
+       change now? is it blocking? I want to continue the rest of our feature set"). WGSL gives every workgroup
+       variable a zero first value; browsers zero it (Dawn, and Firefox's wgpu). wgpu-native makes every compute
+       pipeline with `zero_initialize_workgroup_memory: false` (`lib.rs:2073`, a `TODO(wgpu.h)` since its update to
+       wgpu 22, #402, August 2024), which wgpu-hal hands naga as no zeroing (`vulkan/device.rs:688`,
+       `dx12/device.rs:290-303`), where wgpu's own default is on and its docs say "This is required by the WebGPU spec"
+       (`wgpu/src/api/common_pipeline.rs:18-29`). Dawn zeroes unless a program sets its `disable_workgroup_init`
+       toggle, and wgpu's off switch (#5508) is Vello's, whose shaders clear what they read. `wgpu.h` has no switch.
+       Nothing on `@kama/graphics`' path reads workgroup memory (its scatter declares none), so: the SPEC states the
+       native difference and the rule that a shader clears what it reads before reading it, as every native GPU API
+       requires; a fact pins wgpu-native's leftovers; the package's own shaders follow the rule. A PR to wgpu-native
+       adding a `WGPUComputeStateExtras` (`zeroInitializeWorkgroupMemory`, its default unchanged, as
+       `WGPUPrimitiveStateExtras` carries native settings) is noted in GPU-10's detail, to draft when its source build
+       comes or a program needs it. Set aside: a fork built here now; a WGSL rewrite in the package.
+
+    **Measured before building** (kyoten's `.scratch/s55/gpu5/FINDINGS.md`; natively `probe.c` on the AMD Radeon 880M,
+    Vulkan and Direct3D 12; a page in headless Edge 157, Firefox 160 and Chrome for Testing 157 on SwiftShader):
+    - the scatter, 7 records of 48 words into 100 slots, read back through `copyBufferToBuffer`: exact on every leg;
+    - nothing in compute or the copy ends a native program but the asynchronous call; every misuse is a validation
+      error, a pass's at `finish`, on every leg: an encoder used beside an open pass, `finish` with one open, a pass
+      released unended, a dispatch past 65,535 or at 2^31, a copy unaligned, into itself, past its source or from a
+      buffer without `CopySrc`;
+    - a copy of 0 bytes and a dispatch of 0 workgroups are taken; `getBindGroupLayout` past the pipeline's groups but
+      within maxBindGroups hands back an empty layout with no error, everywhere;
+    - natively on Vulkan every one of 512 workgroups read the previous dispatch's words before writing; Direct3D 12 with
+      FXC refused that shader ("use of potentially uninitialized variable"); every browser read zero;
+    - **two things wgpu-native takes that Dawn refuses, as Firefox's wgpu takes them too:** two writable bindings of one
+      buffer overlapping in one dispatch ("Writable storage buffer binding aliasing"), and 32 KiB of workgroup memory
+      past the default maxComputeWorkgroupStorageSize of 16 KiB. Filed as GPU-20 (decision 10): the package can see the
+      first only through layouts it made, and the second not at all without reading the WGSL.
+
+    **Built in parts, each test-first:** (1) `copyBufferToBuffer`, compute pipelines made at once, `Layout::Auto` and
+    `getBindGroupLayout`, the compute pass holding its encoder, and its dispatches, the scatter first; (2) the render
+    pass moved to that shape, `@kama/graphics` ported; (3) the asynchronous compute pipeline, in decision 2's types;
+    (4) storage textures written and read by compute, and decision 4's fact.
+
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it
   before writing code. A departure the production bar needs is made here and recorded above with its reason.

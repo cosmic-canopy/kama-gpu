@@ -11,7 +11,7 @@ in the git log.
 > **`GPU-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: GPU-20**
+**Next id: GPU-21**
 
 **The goal before 1.0 is every call in webgpu.h** ([AGENTS.gpu.md](AGENTS.gpu.md#what-this-is)), grown by the spec's
 sections in the order `@kama/graphics` pulls them.
@@ -34,6 +34,7 @@ records through a compute scatter. The next row below that it pulls moves up her
 | id | item | why |
 |---|---|---|
 | GPU-18 | **A lost device's surface never ends the program**: natively a frame acquired on a lost device reaches wgpu-native's panic, a gap the lost-device fix of 2026-11-14 left; each surface call after a loss answers instead | [detail](ROADMAP_DETAIL.md#lost-surface) |
+| GPU-20 | **What a dispatch or a draw takes natively that WebGPU refuses**: two writable bindings of one buffer overlapping, and workgroup memory past maxComputeWorkgroupStorageSize, both taken by wgpu-native and Firefox's wgpu, refused by Dawn (decision 10) | [detail](ROADMAP_DETAIL.md#dispatch-parity) |
 | GPU-6 | **Queries and timestamps**: query sets, occlusion queries, timestamps and their resolve | [detail](ROADMAP_DETAIL.md#queries) |
 | GPU-7 | **Indirect draws and dispatches, and render bundles** | [detail](ROADMAP_DETAIL.md#indirect) |
 | GPU-8 | **The rest of webgpu.h**, from COVERAGE.md's uncalled rows: the buffer and texture copies, mapped writes, labels and debug groups, external textures, WGSL language features | [detail](ROADMAP_DETAIL.md#the-rest) |
