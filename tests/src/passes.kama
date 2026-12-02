@@ -384,8 +384,8 @@ type resource PassRun {
                 int32 kind = 0;
                 while (kind < GOOD_KINDS) {
                     CommandEncoder encoder = d.createCommandEncoder();
-                    RenderPass pass = encoder.beginRenderPass(descriptor: goodPass(d: d, kind: kind));
-                    give pass.end();
+                    RenderPass pass = give encoder.beginRenderPass(descriptor: goodPass(d: d, kind: kind));
+                    encoder = give pass.end();
                     CommandBuffer done = give encoder.finish();
                     kind = kind + 1;
                 }
@@ -408,7 +408,7 @@ type resource PassRun {
                         Buffer b = d.createBuffer(descriptor: BufferDescriptor.make(size: bytes, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
                         CommandEncoder encoder = d.createCommandEncoder();
                         match (this.queue) {
-                            case Some(value: q): { recorded(d: d, q: q, m: m, encoder: encoder, kind: kind, into: b); }
+                            case Some(value: q): { encoder = recorded(d: d, q: q, m: m, encoder: give encoder, kind: kind, into: b); }
                             case None: { }
                         };
                         CommandBuffer commands = give encoder.finish();
@@ -472,8 +472,8 @@ type resource PassRun {
                 if (kind == 8) { catching = Optional::Some(value: d.pushErrorScope(filter: ErrorFilter::Validation)); }
                 CommandEncoder encoder = d.createCommandEncoder();
                 if (kind == 6) { encoder.copyTextureToBuffer(texture: target, buffer: noCopy, width: SIDE, height: SIDE, bytesPerRow: ROW); }
-                RenderPass pass = encoder.beginRenderPass(descriptor: refusedPass(d: d, kind: kind, label: label));
-                give pass.end();
+                RenderPass pass = give encoder.beginRenderPass(descriptor: refusedPass(d: d, kind: kind, label: label));
+                encoder = give pass.end();
                 if (kind == 7) { encoder.copyTextureToBuffer(texture: target, buffer: noCopy, width: SIDE, height: SIDE, bytesPerRow: ROW); }
                 CommandBuffer done = give encoder.finish();
                 match (give catching) {
@@ -611,9 +611,9 @@ type resource PassRun {
                 CommandEncoder encoder = d.createCommandEncoder();
                 RenderPassDescriptor p = passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing()));
                 p.label(text: copy label);
-                RenderPass pass = encoder.beginRenderPass(descriptor: give p);
+                RenderPass pass = give encoder.beginRenderPass(descriptor: give p);
                 refusedCommand(pass: pass, kind: kind);
-                give pass.end();
+                encoder = give pass.end();
                 CommandBuffer done = give encoder.finish();
             }
             case None: { }
@@ -655,9 +655,9 @@ type resource PassRun {
                         CommandEncoder encoder = d.createCommandEncoder();
                         RenderPassDescriptor p = passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing()));
                         p.label(text: copy label);
-                        RenderPass pass = encoder.beginRenderPass(descriptor: give p);
+                        RenderPass pass = give encoder.beginRenderPass(descriptor: give p);
                         misusedCommand(d: d, m: m, pass: pass, kind: kind);
-                        give pass.end();
+                        encoder = give pass.end();
                         CommandBuffer done = give encoder.finish();
                     }
                     case None: { }
@@ -674,8 +674,8 @@ type resource PassRun {
         match (this.device) {
             case Some(value: d): {
                 CommandEncoder encoder = d.createCommandEncoder();
-                RenderPass pass = encoder.beginRenderPass(descriptor: misusedPass(d: d, kind: kind, label: label));
-                give pass.end();
+                RenderPass pass = give encoder.beginRenderPass(descriptor: misusedPass(d: d, kind: kind, label: label));
+                encoder = give pass.end();
                 CommandBuffer done = give encoder.finish();
             }
             case None: { }
@@ -785,114 +785,114 @@ unsafe fn RenderPassDescriptor goodPass(ref Device d, int32 kind) {
 }
 
 // The read-back cases, recorded into `encoder`: each ends with its colour copied into `into`.
-unsafe fn void recorded(ref Device d, ref Queue q, ref ShaderModule m, ref CommandEncoder encoder, int32 kind, const ref Buffer into) {
+unsafe fn CommandEncoder recorded(ref Device d, ref Queue q, ref ShaderModule m, CommandEncoder encoder, int32 kind, const ref Buffer into) {
     Texture color = colorTarget(d: d);
     if (kind >= 20) {
-        commanded(d: d, q: q, m: m, encoder: encoder, kind: kind, color: color);
+        encoder = commanded(d: d, q: q, m: m, encoder: give encoder, kind: kind, color: color);
     } else if (kind == 0) {
         // cleared, every channel its own
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: fifths())));
-        give pass.end();
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: fifths())));
+        encoder = give pass.end();
     } else if (kind == 1) {
         // cleared and stored, then loaded and stored by a pass that draws nothing
-        RenderPass first = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: fifths())));
-        give first.end();
-        RenderPass second = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.make(view: wholeView(t: color), load: LoadOp::Load, store: StoreOp::Store)));
-        give second.end();
+        RenderPass first = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: fifths())));
+        encoder = give first.end();
+        RenderPass second = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.make(view: wholeView(t: color), load: LoadOp::Load, store: StoreOp::Store)));
+        encoder = give second.end();
     } else if (kind == 2) {
         // cleared and discarded
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.make(view: wholeView(t: color), load: LoadOp::Clear(color: fifths()), store: StoreOp::Discard)));
-        give pass.end();
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.make(view: wholeView(t: color), load: LoadOp::Clear(color: fifths()), store: StoreOp::Discard)));
+        encoder = give pass.end();
     } else if (kind == 3) {
         // four samples cleared, discarded, and resolved into the target
         Texture four = madeTexture(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment, dim: TextureDimension::D2, layers: 1, samples: 4);
         ColorAttachment a = ColorAttachment.make(view: wholeView(t: four), load: LoadOp::Clear(color: fifths()), store: StoreOp::Discard);
         a.resolveTarget(view: wholeView(t: color));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: give a));
-        give pass.end();
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: give a));
+        encoder = give pass.end();
     } else if (kind == 4) {
         // a 3D target's slice 0 cleared, then slice 1 cleared to another colour; slice 0 is copied
         Texture deep = madeTexture(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc,
                                    dim: TextureDimension::D3, layers: 2, samples: 1);
         ColorAttachment zero = ColorAttachment.clearing(view: wholeView(t: deep), color: fifths());
         zero.depthSlice(slice: 0);
-        RenderPass first = encoder.beginRenderPass(descriptor: passOf(attachment: give zero));
-        give first.end();
+        RenderPass first = give encoder.beginRenderPass(descriptor: passOf(attachment: give zero));
+        encoder = give first.end();
         ColorAttachment one = ColorAttachment.clearing(view: wholeView(t: deep), color: Color.of(r: 1.0, g: 1.0, b: 1.0, a: 1.0));
         one.depthSlice(slice: 1);
-        RenderPass second = encoder.beginRenderPass(descriptor: passOf(attachment: give one));
-        give second.end();
+        RenderPass second = give encoder.beginRenderPass(descriptor: passOf(attachment: give one));
+        encoder = give second.end();
         encoder.copyTextureToBuffer(texture: deep, buffer: into, width: SIDE, height: SIDE, bytesPerRow: ROW);
-        return;
+        return give encoder;
     } else if (kind == 5) {
         // an empty first attachment, and a pipeline with an empty first target writing location 1 into the second
         RenderPassDescriptor p = RenderPassDescriptor.make();
         p.emptyColor();
         p.color(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing()));
         RenderPipeline second = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 7));
-        RenderPass pass = encoder.beginRenderPass(descriptor: give p);
+        RenderPass pass = give encoder.beginRenderPass(descriptor: give p);
         pass.setPipeline(pipeline: second);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 6) {
         // depth cleared to 0.5, a triangle at 0.25 through a less test
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
         RenderPipeline tested = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 1));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
         pass.setPipeline(pipeline: tested);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 7) {
         // a depth prepass at 0.25 over a depth of 1, stored; then the depth loaded and the triangle drawn with an equal test
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
         RenderPipeline prepass = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 2));
         RenderPipeline equal = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 3));
-        RenderPass first = encoder.beginRenderPass(descriptor: depthAlone(depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 1.0)));
+        RenderPass first = give encoder.beginRenderPass(descriptor: depthAlone(depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 1.0)));
         first.setPipeline(pipeline: prepass);
         first.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give first.end();
+        encoder = give first.end();
         DepthStencilAttachment loaded = DepthStencilAttachment.make(view: wholeView(t: depth));
         loaded.depth(access: DepthAccess::ReadWrite(load: DepthLoad::Load, store: StoreOp::Store));
-        RenderPass second = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give loaded));
+        RenderPass second = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give loaded));
         second.setPipeline(pipeline: equal);
         second.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give second.end();
+        encoder = give second.end();
     } else if (kind == 8) {
         // depth cleared to 0.5 and stored; then read-only, a triangle at 0.25 through a less test that writes no depth
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
         RenderPipeline tested = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 1));
-        RenderPass first = encoder.beginRenderPass(descriptor: depthAlone(depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
-        give first.end();
+        RenderPass first = give encoder.beginRenderPass(descriptor: depthAlone(depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
+        encoder = give first.end();
         DepthStencilAttachment readOnly = DepthStencilAttachment.make(view: wholeView(t: depth));
         readOnly.depth(access: DepthAccess::ReadOnly);
-        RenderPass second = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give readOnly));
+        RenderPass second = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give readOnly));
         second.setPipeline(pipeline: tested);
         second.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give second.end();
+        encoder = give second.end();
     } else if (kind == 9) {
         // stencil cleared to 1, a triangle through an equal test against the reference 0
         Texture stencil = depthTarget(d: d, format: TextureFormat::Stencil8);
         RenderPipeline equal = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 4));
         DepthStencilAttachment cleared = DepthStencilAttachment.make(view: wholeView(t: stencil));
         cleared.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 1), store: StoreOp::Store));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
         pass.setPipeline(pipeline: equal);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 10) {
         // stencil cleared to 1 and stored; then loaded, a triangle through an equal test against the reference 0
         Texture stencil = depthTarget(d: d, format: TextureFormat::Stencil8);
         RenderPipeline equal = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 4));
         DepthStencilAttachment cleared = DepthStencilAttachment.make(view: wholeView(t: stencil));
         cleared.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 1), store: StoreOp::Store));
-        RenderPass first = encoder.beginRenderPass(descriptor: depthAlone(depth: give cleared));
-        give first.end();
+        RenderPass first = give encoder.beginRenderPass(descriptor: depthAlone(depth: give cleared));
+        encoder = give first.end();
         DepthStencilAttachment loaded = DepthStencilAttachment.make(view: wholeView(t: stencil));
         loaded.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Load, store: StoreOp::Store));
-        RenderPass second = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give loaded));
+        RenderPass second = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give loaded));
         second.setPipeline(pipeline: equal);
         second.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give second.end();
+        encoder = give second.end();
     } else if (kind == 11 || kind == 13) {
         // stencil cleared to 0; the front face Never, the back Always; or, with clockwise front faces, the triangle a
         // back face, Always in front and Never behind
@@ -900,20 +900,21 @@ unsafe fn void recorded(ref Device d, ref Queue q, ref ShaderModule m, ref Comma
         RenderPipeline faces = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: kind == 11 ? 5 : 8));
         DepthStencilAttachment cleared = DepthStencilAttachment.make(view: wholeView(t: stencil));
         cleared.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 0), store: StoreOp::Store));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
         pass.setPipeline(pipeline: faces);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else {
         // depth cleared to 0.5, the sloped triangle (0.0625 at the first texel) biased by a slope scale of 4
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
         RenderPipeline sloped = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 6));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
         pass.setPipeline(pipeline: sloped);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     }
     encoder.copyTextureToBuffer(texture: color, buffer: into, width: SIDE, height: SIDE, bytesPerRow: ROW);
+    return give encoder;
 }
 
 // The read-back cases' pipelines, by kind: 1 a less test on Depth32Float writing no depth; 2 a depth-only prepass
@@ -1100,7 +1101,7 @@ unsafe fn RenderPipelineDescriptor commandPipeline(ref ShaderModule m, int32 kin
 }
 
 // The commands' read-back cases, recorded into `encoder` with `color` the target (`recorded` copies it out).
-unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref CommandEncoder encoder, int32 kind, ref Texture color) {
+unsafe fn CommandEncoder commanded(ref Device d, ref Queue q, ref ShaderModule m, CommandEncoder encoder, int32 kind, ref Texture color) {
     if (kind == 20) {
         // three positions at zero (a triangle of nothing), then the covering triangle; bound from its 24th byte, 24 bytes
         DynamicArray<float32> v = DynamicArray.empty();
@@ -1110,11 +1111,11 @@ unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref Comm
         addCover(v: v);
         Buffer vb = holding(d: d, q: q, usage: BufferUsage::Vertex, bytes: floatBytes(values: v));
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 0, layout: Layout::Auto));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setVertexBuffer(slot: 0, binding: BufferBinding.range(buffer: copy vb, offset: 24, size: 24));
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 21) {
         // the covering triangle in slot 0, and in slot 1 per instance a shift off the target, then none
         DynamicArray<float32> v = DynamicArray.empty();
@@ -1125,12 +1126,12 @@ unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref Comm
         Buffer vb = holding(d: d, q: q, usage: BufferUsage::Vertex, bytes: floatBytes(values: v));
         Buffer sb = holding(d: d, q: q, usage: BufferUsage::Vertex, bytes: floatBytes(values: shifts));
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 1, layout: Layout::Auto));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: copy vb));
         pass.setVertexBuffer(slot: 1, binding: BufferBinding.whole(buffer: copy sb));
         pass.draw(vertexCount: 3, instanceCount: 2, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 22) {
         // positions: three at zero, then the covering triangle; shifts per instance: off the target, then none. The
         // index buffer holds 16 bytes of 9s, then the indices 9, 9, 9, 0, 1, 2 (and two of padding): bound from byte 16,
@@ -1157,13 +1158,13 @@ unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref Comm
         Buffer sb = holding(d: d, q: q, usage: BufferUsage::Vertex, bytes: floatBytes(values: shifts));
         Buffer ib = holding(d: d, q: q, usage: BufferUsage::Index, bytes: indexBytes(values: indices));
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 1, layout: Layout::Auto));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: copy vb));
         pass.setVertexBuffer(slot: 1, binding: BufferBinding.whole(buffer: copy sb));
         pass.setIndexBuffer(binding: BufferBinding.rest(buffer: copy ib, offset: 16), format: IndexFormat::Uint16);
         pass.drawIndexed(indexCount: 3, instanceCount: 1, firstIndex: 3, baseVertex: 3, firstInstance: 1);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 23) {
         // an explicit layout of an empty group 0 and a uniform group 1, which holds green
         BindGroupLayout none = emptyLayout(d: d);
@@ -1178,12 +1179,12 @@ unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref Comm
         BindGroup g0 = emptyGroup(d: d, layout: none);
         BindGroup g1 = uniformGroup(d: d, layout: uniform, buffer: u, size: 16);
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 3, layout: Layout::Explicit(layout: give layout)));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setBindGroup(index: 0, group: g0);
         pass.setBindGroup(index: 1, group: g1);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 24) {
         // a dynamic uniform: red at byte 0 and blue at byte 256, read at a dynamic offset of 256
         BindGroupLayout dynamic = uniformLayout(d: d, dynamic: true);
@@ -1202,49 +1203,50 @@ unsafe fn void commanded(ref Device d, ref Queue q, ref ShaderModule m, ref Comm
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 2, layout: Layout::Explicit(layout: give layout)));
         DynamicArray<uint32> offsets = DynamicArray.empty();
         offsets.add(item: 256);
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setBindGroupWithOffsets(index: 0, group: g, offsets: offsets.view());
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 25) {
         // white times the blend constant
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 4, layout: Layout::Auto));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         pass.setBlendConstant(color: fifths());
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 26 || kind == 28) {
         // the covering triangle through a viewport, or a scissor, of the bottom-right quarter
         RenderPipeline p = d.createRenderPipeline(descriptor: commandPipeline(m: m, kind: 5, layout: Layout::Auto));
-        RenderPass pass = encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing())));
         pass.setPipeline(pipeline: p);
         if (kind == 26) { pass.setViewport(x: 2.0, y: 2.0, width: 2.0, height: 2.0, minDepth: 0.0, maxDepth: 1.0); }
         else { pass.setScissorRect(x: 2, y: 2, width: 2, height: 2); }
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else if (kind == 27) {
         // depth cleared to 0.5; a viewport depth range from 0.6 to 1 puts the triangle's 0.25 at 0.7, behind it
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
         RenderPipeline tested = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 1));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: DepthStencilAttachment.clearingDepth(view: wholeView(t: depth), value: 0.5)));
         pass.setPipeline(pipeline: tested);
         pass.setViewport(x: 0.0, y: 0.0, width: 4.0, height: 4.0, minDepth: 0.6, maxDepth: 1.0);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     } else {
         // stencil cleared to 1, an equal test against a reference of 1
         Texture stencil = depthTarget(d: d, format: TextureFormat::Stencil8);
         RenderPipeline equal = d.createRenderPipeline(descriptor: passPipeline(m: m, kind: 4));
         DepthStencilAttachment cleared = DepthStencilAttachment.make(view: wholeView(t: stencil));
         cleared.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 1), store: StoreOp::Store));
-        RenderPass pass = encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
+        RenderPass pass = give encoder.beginRenderPass(descriptor: withDepth(color: color, depth: give cleared));
         pass.setPipeline(pipeline: equal);
         pass.setStencilReference(reference: 1);
         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
     }
+    return give encoder;
 }
 
 // Whether this leg refuses a draw count of 2^31 or more: the web, where emdawnwebgpu hands a browser such a count

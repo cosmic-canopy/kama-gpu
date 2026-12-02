@@ -1159,8 +1159,8 @@ type resource Check implements App {
         CommandEncoder encoder = device.createCommandEncoder();
         RenderPassDescriptor passing = RenderPassDescriptor.make();
         passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: RED, g: GREEN, b: BLUE, a: 1.0)));
-        RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
-        give pass.end();
+        RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
+        encoder = give pass.end();
         encoder.copyTextureToBuffer(texture: target, buffer: copy, width: SIDE, height: SIDE, bytesPerRow: ROW);
         CommandBuffer commands = give encoder.finish();
         queue.submit(commands: give commands);
@@ -1680,8 +1680,8 @@ unsafe fn Result<GreyRead, GpuError> startGreyRead(ref Surface surface, ref Devi
     CommandEncoder encoder = device.createCommandEncoder();
     RenderPassDescriptor passing = RenderPassDescriptor.make();
     passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: 0.5, g: 0.5, b: 0.5, a: 1.0)));
-    RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
-    give pass.end();
+    RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
+    encoder = give pass.end();
     encoder.copyTextureToBuffer(texture: texture, buffer: buffer, width: PATCH, height: PATCH, bytesPerRow: ROW);
     CommandBuffer commands = give encoder.finish();
     queue.submit(commands: give commands);
@@ -1798,8 +1798,8 @@ unsafe fn string drawnOnce(ref Surface surface, ref Device device, ref Queue que
     CommandEncoder encoder = device.createCommandEncoder();
     RenderPassDescriptor passing = RenderPassDescriptor.make();
     passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 1.0)));
-    RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
-    give pass.end();
+    RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
+    encoder = give pass.end();
     CommandBuffer commands = give encoder.finish();
     queue.submit(commands: give commands);
     give frame.present();

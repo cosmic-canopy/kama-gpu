@@ -186,13 +186,13 @@ type resource Drawing {
         CommandEncoder encoder = this.device.createCommandEncoder();
         RenderPassDescriptor passing = RenderPassDescriptor.make();
         passing.color(attachment: ColorAttachment.clearing(view: frame.view(), color: clearColor()));
-        RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
+        RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
         pass.setPipeline(pipeline: this.pipeline);
         pass.setBindGroup(index: 0, group: this.group);
         pass.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: copy this.corners));
         pass.setIndexBuffer(binding: BufferBinding.whole(buffer: copy this.order), format: IndexFormat::Uint16);
         pass.drawIndexed(indexCount: 3, instanceCount: 1, firstIndex: 0, baseVertex: 0, firstInstance: 0);
-        give pass.end();
+        encoder = give pass.end();
 
         Optional<Buffer> copied = Optional::None;
         if (readBack) { copied = Optional::Some(value: copyOut(device: this.device, encoder: encoder, frame: texture)); }

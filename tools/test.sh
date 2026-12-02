@@ -244,10 +244,10 @@ if "$KAMA" check "$xf/kama.json" > "tests/out/xfail-pass.log" 2>&1; then
 else
     moved=$(grep "after it was moved" tests/out/xfail-pass.log | grep -o "main.kama:[0-9]*" | sort -u | wc -l | tr -d ' ' || true)
     copies=$( (grep -c "has no \`copy\` method" tests/out/xfail-pass.log || true) | tr -d ' ')
-    if [ "$moved" = 3 ] && [ "$copies" = 2 ]; then
+    if [ "$moved" = 6 ] && [ "$copies" = 3 ]; then
         echo "ok   a pass holds its encoder: $moved uses of it while a pass is open refused as moved, and $copies copies refused"
     else
-        cat tests/out/xfail-pass.log; echo "FAIL want 3 uses after a move and 2 copies refused, got $moved and $copies"; failed=1
+        cat tests/out/xfail-pass.log; echo "FAIL want 6 uses after a move and 3 copies refused, got $moved and $copies"; failed=1
     fi
 fi
 

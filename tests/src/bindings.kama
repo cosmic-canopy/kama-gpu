@@ -786,8 +786,8 @@ type resource BindingRun {
                         CommandEncoder enc = d.createCommandEncoder();
                         RenderPassDescriptor passing = RenderPassDescriptor.make();
                         passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 1.0)));
-                        RenderPass pass = enc.beginRenderPass(descriptor: give passing);
-                        give pass.end();
+                        RenderPass pass = give enc.beginRenderPass(descriptor: give passing);
+                        enc = give pass.end();
                         CommandBuffer cb = give enc.finish();
                     }
                     case None: { }

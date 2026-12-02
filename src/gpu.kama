@@ -3871,13 +3871,14 @@ type resource CommandEncoder {
     }
 
     // A render pass as `descriptor` describes it (WebGPU's `beginRenderPass`; AGENTS.gpu.md item 12, decisions 5, 13 and
-    // 14). `end()` it before `finish()`. What WebGPU refuses of it is reported at `finish()`, where WebGPU reports it.
+    // 14). The pass takes the encoder, and its `end()` hands the encoder back (item 19, decision 3), so nothing is
+    // recorded on the encoder while the pass is open, and it cannot be finished with the pass open. What WebGPU refuses of it is reported at `finish()`, where WebGPU reports it.
     // These are refused in the package's words, reported at `finish()` too unless the encoder's own error came first,
     // and never reach the backend: a clear colour or depth clear value that is not a finite number, which a browser
     // throws on (decision 9); and depth or stencil ops on a view whose format lacks that aspect, which wgpu-native takes
     // (decision 10). Read-only is taken there on both legs, so it is passed on. A depth clear value of 0 is passed
     // wherever none is given: emdawnwebgpu hands webgpu.h's NaN to a browser, which throws.
-    public unsafe fn RenderPass beginRenderPass(RenderPassDescriptor descriptor) {
+    public unsafe give fn RenderPass beginRenderPass(RenderPassDescriptor descriptor) {
         string what = "the render pass '" + descriptor.labelled + "'";
         string refused = "";
 
@@ -3990,7 +3991,10 @@ type resource CommandEncoder {
             refuseInPass(pass: raw, device: this.device, message: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
                          length: cast<int32>(refused.length()));
         }
-        return RenderPass.fromDevice(raw: raw, block: this.hold.raw(), device: this.device, label: copy descriptor.labelled);
+        UnsafePtr heldState = this.hold.raw();
+        UnsafePtr owner = this.device;
+        string named = copy descriptor.labelled;
+        return RenderPass.fromDevice(raw: raw, block: heldState, device: owner, label: give named, encoder: give this);
     }
 
     // Copy a `width` × `height` region of `texture`'s first level into `buffer`, `bytesPerRow` apart (a multiple of 256).
@@ -4026,36 +4030,47 @@ type resource CommandEncoder {
     }
 }
 
-type resource RenderPass implements Copyable<This>(bare: give) {
+// The backend's render pass, and the device a refusal inside it reaches, released when this is dropped: apart from
+// `RenderPass`, which has no destructor, so its `end()` can hand on its encoder.
+type resource RenderPassHandle {
     UnsafePtr handle;
+    UnsafePtr device;   // its encoder's device, held, which a refusal inside it rides; none when the encoder was adopted
+
+    public unsafe ctor make(UnsafePtr raw, UnsafePtr device) {
+        this.handle = raw;
+        this.device = device;
+        if (device != null) { deviceAddRef(device: device); }
+    }
+    public unsafe const fn UnsafePtr raw() { return this.handle; }
+    public unsafe const fn UnsafePtr held() { return this.device; }
+    unsafe ~RenderPassHandle() {
+        if (this.handle != null) { renderPassEncoderRelease(renderPassEncoder: this.handle); }
+        if (this.device != null) { deviceRelease(device: this.device); }
+    }
+}
+
+// A render pass (WebGPU's `GPURenderPassEncoder`). It holds its encoder until `end()` hands it back (AGENTS.gpu.md item
+// 19, decision 3), so a pass and its encoder are never recorded on at once. A pass dropped unended takes its encoder with
+// it, and nothing is recorded.
+type resource RenderPass {
+    CommandEncoder encoder;
+    RenderPassHandle pass;                // declared after the encoder, so the pass is released first
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
-    UnsafePtr device = null;              // its encoder's device, held, which a refusal inside it rides; none when adopted
     string labelled = "";                 // its description's label, which a refusal's words name
 
     friend CommandEncoder::beginRenderPass[fromDevice];
 
-    // One made elsewhere; it takes over one reference, and holds no device state.
-    public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, string label) {
-        this.handle = raw;
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, string label, CommandEncoder encoder) {
+        this.encoder = give encoder;
+        this.pass = RenderPassHandle.make(raw: raw, device: device);
         this.hold = StateHold.make(block: block);
-        this.device = device;
-        if (device != null) { deviceAddRef(device: device); }
         this.labelled = give label;
     }
-    public unsafe ctor copy(ref RenderPass source) {
-        this.handle = source.handle;
-        renderPassEncoderAddRef(renderPassEncoder: this.handle);
-        this.hold = copy source.hold;
-        this.device = source.device;
-        if (this.device != null) { deviceAddRef(device: this.device); }
-        this.labelled = copy source.labelled;
-    }
-    public unsafe const fn UnsafePtr raw() { return this.handle; }
+    public unsafe const fn UnsafePtr raw() { return this.pass.raw(); }
 
     // Draw with `pipeline` from here on (WebGPU's `setPipeline`).
     public unsafe fn void setPipeline(const ref RenderPipeline pipeline) {
-        renderPassEncoderSetPipeline(renderPassEncoder: this.handle, pipeline: pipeline.raw());
+        renderPassEncoderSetPipeline(renderPassEncoder: this.pass.raw(), pipeline: pipeline.raw());
     }
 
     // Draw `vertexCount` vertices of each of `instanceCount` instances, from `firstVertex` and `firstInstance` (WebGPU's
@@ -4066,7 +4081,7 @@ type resource RenderPass implements Copyable<This>(bare: give) {
             this.refuse(words: this.named() + " draws ${vertexCount} vertices of ${instanceCount} instances, a count of 2^31 or more, which emdawnwebgpu cannot hand a browser");
             return;
         }
-        renderPassEncoderDraw(renderPassEncoder: this.handle, vertexCount: vertexCount, instanceCount: instanceCount,
+        renderPassEncoderDraw(renderPassEncoder: this.pass.raw(), vertexCount: vertexCount, instanceCount: instanceCount,
                               firstVertex: firstVertex, firstInstance: firstInstance);
     }
 
@@ -4079,7 +4094,7 @@ type resource RenderPass implements Copyable<This>(bare: give) {
             this.refuse(words: this.named() + " draws ${indexCount} indices of ${instanceCount} instances, a count of 2^31 or more, which emdawnwebgpu cannot hand a browser");
             return;
         }
-        renderPassEncoderDrawIndexed(renderPassEncoder: this.handle, indexCount: indexCount, instanceCount: instanceCount,
+        renderPassEncoderDrawIndexed(renderPassEncoder: this.pass.raw(), indexCount: indexCount, instanceCount: instanceCount,
                                      firstIndex: firstIndex, baseVertex: baseVertex, firstInstance: firstInstance);
     }
 
@@ -4087,25 +4102,25 @@ type resource RenderPass implements Copyable<This>(bare: give) {
     // (decision 11): a draw needs every slot its pipeline reads, and ignores the rest. A slot at 2^31 or above, and an
     // offset or size past 2^53 - 1, are clamped where a browser would throw, so WebGPU refuses them (decision 9).
     public unsafe fn void setVertexBuffer(uint32 slot, const ref BufferBinding binding) {
-        renderPassEncoderSetVertexBuffer(renderPassEncoder: this.handle, slotIndex: u31Of(n: slot), buffer: binding.buffer(),
+        renderPassEncoderSetVertexBuffer(renderPassEncoder: this.pass.raw(), slotIndex: u31Of(n: slot), buffer: binding.buffer(),
                                          offset: binding.offset(), size: binding.size());
     }
 
     // The index buffer: `binding`'s range of its buffer, its indices in `format` (WebGPU's `setIndexBuffer`). An offset
     // or size past 2^53 - 1 is clamped, as a vertex buffer's is.
     public unsafe fn void setIndexBuffer(const ref BufferBinding binding, IndexFormat format) {
-        renderPassEncoderSetIndexBuffer(renderPassEncoder: this.handle, buffer: binding.buffer(),
+        renderPassEncoderSetIndexBuffer(renderPassEncoder: this.pass.raw(), buffer: binding.buffer(),
                                         format: indexFormatValue(f: format), offset: binding.offset(), size: binding.size());
     }
 
     // The bind group at `index` (WebGPU's `setBindGroup`), and with `offsets` for its dynamic buffers, in binding order,
     // as `setBindGroupWithOffsets`, since kama has no overloading (decision 11). An index at 2^31 or above is clamped.
     public unsafe fn void setBindGroup(uint32 index, const ref BindGroup group) {
-        renderPassEncoderSetBindGroup(renderPassEncoder: this.handle, groupIndex: u31Of(n: index), group: group.raw(),
+        renderPassEncoderSetBindGroup(renderPassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                       dynamicOffsetCount: 0, dynamicOffsets: null);
     }
     public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
-        renderPassEncoderSetBindGroup(renderPassEncoder: this.handle, groupIndex: u31Of(n: index), group: group.raw(),
+        renderPassEncoderSetBindGroup(renderPassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                       dynamicOffsetCount: cast<usize>(offsets.length()),
                                       dynamicOffsets: cast<UnsafePtr>(offsets.dataPtr()));
     }
@@ -4122,7 +4137,7 @@ type resource RenderPass implements Copyable<This>(bare: give) {
         c.g = color.g;
         c.b = color.b;
         c.a = color.a;
-        renderPassEncoderSetBlendConstant(renderPassEncoder: this.handle, color: cast<UnsafePtr>(addr(of: c)));
+        renderPassEncoderSetBlendConstant(renderPassEncoder: this.pass.raw(), color: cast<UnsafePtr>(addr(of: c)));
     }
 
     // Where the target is drawn, in texels, and the depth range it maps to (WebGPU's `setViewport`). A value that is not
@@ -4134,35 +4149,33 @@ type resource RenderPass implements Copyable<This>(bare: give) {
             this.refuse(words: this.named() + " sets a viewport with a value that is not a finite number (x ${x}, y ${y}, width ${width}, height ${height}, minDepth ${minDepth}, maxDepth ${maxDepth}): WebGPU refuses it");
             return;
         }
-        renderPassEncoderSetViewport(renderPassEncoder: this.handle, x: x, y: y, width: width, height: height,
+        renderPassEncoderSetViewport(renderPassEncoder: this.pass.raw(), x: x, y: y, width: width, height: height,
                                      minDepth: minDepth, maxDepth: maxDepth);
     }
 
     // The texels drawn: the rest are left as they are (WebGPU's `setScissorRect`). A value at 2^31 or above is clamped.
     public unsafe fn void setScissorRect(uint32 x, uint32 y, uint32 width, uint32 height) {
-        renderPassEncoderSetScissorRect(renderPassEncoder: this.handle, x: u31Of(n: x), y: u31Of(n: y),
+        renderPassEncoderSetScissorRect(renderPassEncoder: this.pass.raw(), x: u31Of(n: x), y: u31Of(n: y),
                                         width: u31Of(n: width), height: u31Of(n: height));
     }
 
     // The reference a stencil test compares against, and a Replace writes (WebGPU's `setStencilReference`).
     public unsafe fn void setStencilReference(uint32 reference) {
-        renderPassEncoderSetStencilReference(renderPassEncoder: this.handle, reference: reference);
+        renderPassEncoderSetStencilReference(renderPassEncoder: this.pass.raw(), reference: reference);
     }
 
     // A refusal inside the pass (decision 14): reported at its encoder's `finish`, the refused command never reaching
     // the backend. A pass adopted from elsewhere has no device, and refuses unreported.
     unsafe fn void refuse(const ref string words) {
-        refuseInPass(pass: this.handle, device: this.device, message: cast<UnsafeConstPtr<uint8>>(words.cstr()),
+        refuseInPass(pass: this.pass.raw(), device: this.pass.held(), message: cast<UnsafeConstPtr<uint8>>(words.cstr()),
                      length: cast<int32>(words.length()));
     }
     const fn string named() { return "the render pass '" + this.labelled + "'"; }
 
-    // The pass is over; it is spent.
-    public unsafe give fn void end() { renderPassEncoderEnd(renderPassEncoder: this.handle); }
-
-    unsafe ~RenderPass() {
-        if (this.handle != null) { renderPassEncoderRelease(renderPassEncoder: this.handle); }
-        if (this.device != null) { deviceRelease(device: this.device); }
+    // The pass is over: its encoder is handed back, to record on and finish.
+    public unsafe give fn CommandEncoder end() {
+        renderPassEncoderEnd(renderPassEncoder: this.pass.raw());
+        return give this.encoder;
     }
 }
 

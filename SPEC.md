@@ -25,13 +25,15 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
 
 - **One `type resource` per WebGPU handle,** released in its destructor. Nothing is released by hand, and the safe API
   has no raw destroy.
-- **A copy is webgpu.h's `AddRef`.** Every handle type but an encoder and a compute pass is `Copyable(bare: give)`; the
-  copies share the handle, and the last one dropped releases it.
+- **A copy is webgpu.h's `AddRef`.** Every handle type but an encoder and a pass is `Copyable(bare: give)`; the copies
+  share the handle, and the last one dropped releases it.
 - **The once-in-order steps are moves:** `encoder.finish()`, `pass.end()`, `queue.submit(commands:)` and
   `frame.present()` consume what they are called on, so an encoder used after `finish()` does not compile.
-- **A compute pass holds its encoder** (AGENTS.gpu.md item 19, decision 3): `beginComputePass` takes the encoder and the
-  pass's `end()` hands it back, so recording on the encoder while the pass is open, or finishing it with the pass
-  open, does not compile. Neither is copyable, so no copy can be recorded on beside it.
+- **A pass holds its encoder** (AGENTS.gpu.md item 19, decision 3): `beginComputePass` and `beginRenderPass` take the
+  encoder and the pass's `end()` hands it back, so recording on the encoder while a pass is open, opening a second
+  pass, or finishing it with a pass open, does not compile. Neither is copyable, so no copy can be recorded on beside
+  it. A function that opens a pass on an encoder it is handed takes the encoder and hands it back: kama does not let a
+  `ref` parameter be consumed.
 - **What is asynchronous is polled,** never a callback into kama. An adapter request, a device request and a buffer
   map are slots in the C seam (`csrc/gpuseam.c`), filled by webgpu.h's callbacks (`AllowSpontaneous`) and published
   with a release-store. Each `poll()` is a `const fn` that reads with an acquire-load, so a borrowed handle can be
@@ -50,7 +52,7 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
   offset past 2^53 - 1 is clamped to 2^53 - 256, which no device reaches, so the device refuses it as it refuses any
   size past its limits.
 - **Every handle has `unsafe` `adopt(raw:)` and `raw()`,** so code can bind more of webgpu.h with its own externs. A
-  compute pass has `raw()` alone: it is made only from its encoder, which it holds.
+  pass has `raw()` alone: it is made only from its encoder, which it holds.
 - **The numbers are generated, never written by hand.** `tools/wgpugen` writes `src/native/webgpu.gen.kama` and
   `src/formats.gen.kama` from both legs' headers, and `tools/check-bindings.sh` regenerates and compares both and holds
   every enum and flag constant to each leg's header with a `_Static_assert`. A declaration only one leg has is gated
@@ -500,7 +502,14 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
 ## Command encoding, passes and the queue
 
 - **`encoder.beginRenderPass(descriptor:) -> RenderPass`,** from WebGPU's `GPURenderPassDescriptor` (decisions 5 and
-  13). `pass.end()` consumes the pass.
+  13), takes the encoder, which the pass holds until `pass.end()` hands it back (item 19, decision 3):
+  ```
+  RenderPass draw = give encoder.beginRenderPass(descriptor: give frame);
+  draw.setPipeline(pipeline: lit);
+  draw.draw(vertexCount: 36, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+  encoder = give draw.end();
+  ```
+  A pass dropped unended takes its encoder with it, and nothing is recorded.
   - **`RenderPassDescriptor.make()`,** then `color(attachment:)` for each colour attachment in order, `emptyColor()`
     for one left empty (WebGPU's `null`, as a pipeline's `emptyTarget()`), `depthStencil(attachment:)` and
     `label(text:)`. Occlusion queries and timestamps come with GPU-6.
@@ -718,8 +727,9 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   never read its frame back, and the gate fails a run whose output lacks the read back's line. Its source holds no
   `raw()`, `adopt`, `extern fn` or webgpu.h name, so nothing in it is released by hand;
 - the xfails: an encoder used after `finish()`, which must be refused for the move; each use of an encoder a pass
-  holds (a copy beside an open compute pass, `finish` with one open, two open) refused as a use after a move, and a
-  pass or an encoder copied refused as a type with no `copy`; and one flag set where another is wanted, held to its
+  holds (a copy beside an open compute pass and beside an open render pass, `finish` with either open, two compute
+  passes open, a render pass begun beside a compute pass) refused as a use after a move, and a pass of either kind or
+  an encoder copied refused as a type with no `copy`; and one flag set where another is wanted, held to its
   four refusals;
 - the web leg, headless, on the page's canvases: `tests/` (347 cases in Edge, 351 in Firefox and Chrome for Testing), `examples/clear` (60 frames on `#canvas`) and
   `examples/triangle` (60 frames on `#canvas`, the last read back) under `kama run --target WASM --headless` in Edge,

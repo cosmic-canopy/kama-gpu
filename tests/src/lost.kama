@@ -255,17 +255,17 @@ type resource LostRun {
                 CommandEncoder encoder = d.createCommandEncoder();
                 RenderPassDescriptor clearing = RenderPassDescriptor.make();
                 clearing.depthStencil(attachment: DepthStencilAttachment.clearingDepth(view: lostView(t: depth), value: 0.5));
-                RenderPass first = encoder.beginRenderPass(descriptor: give clearing);
-                give first.end();
+                RenderPass first = give encoder.beginRenderPass(descriptor: give clearing);
+                encoder = give first.end();
                 DepthStencilAttachment readOnly = DepthStencilAttachment.make(view: lostView(t: depth));
                 readOnly.depth(access: DepthAccess::ReadOnly);
                 RenderPassDescriptor testing = RenderPassDescriptor.make();
                 testing.color(attachment: ColorAttachment.clearing(view: lostView(t: color), color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
                 testing.depthStencil(attachment: give readOnly);
-                RenderPass second = encoder.beginRenderPass(descriptor: give testing);
+                RenderPass second = give encoder.beginRenderPass(descriptor: give testing);
                 second.setPipeline(pipeline: tested);
                 second.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-                give second.end();
+                encoder = give second.end();
                 encoder.copyTextureToBuffer(texture: color, buffer: b, width: SIDE, height: SIDE, bytesPerRow: ROW);
                 CommandBuffer commands = give encoder.finish();
                 match (this.queue) {

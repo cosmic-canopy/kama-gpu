@@ -350,10 +350,10 @@ type resource FallbackRun {
                         RenderPassDescriptor pass = RenderPassDescriptor.make();
                         pass.color(attachment: give a);
                         pass.depthStencil(attachment: DepthStencilAttachment.clearingDepth(view: whole(t: depth), value: 1.0));
-                        RenderPass rp = encoder.beginRenderPass(descriptor: give pass);
+                        RenderPass rp = give encoder.beginRenderPass(descriptor: give pass);
                         rp.setPipeline(pipeline: p);
                         rp.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-                        give rp.end();
+                        encoder = give rp.end();
                         encoder.copyTextureToBuffer(texture: resolved, buffer: b, width: SIDE, height: SIDE, bytesPerRow: ROW);
                         CommandBuffer commands = give encoder.finish();
                         match (this.queue) {

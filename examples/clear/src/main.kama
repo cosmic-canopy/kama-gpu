@@ -238,8 +238,8 @@ type resource Clear implements App {
                                 CommandEncoder encoder = d.createCommandEncoder();
                                 RenderPassDescriptor passing = RenderPassDescriptor.make();
                                 passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: t, g: 0.3, b: 1.0 - t, a: 1.0)));
-                                RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
-                                give pass.end();
+                                RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
+                                encoder = give pass.end();
                                 CommandBuffer commands = give encoder.finish();
                                 q.submit(commands: give commands);
                             }

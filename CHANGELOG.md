@@ -5,6 +5,11 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Changed: a render pass holds its encoder** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, decision 3, GPU-5's
+  second part), as a compute pass does: `beginRenderPass` takes the encoder and `pass.end()` hands it back. Write
+  `RenderPass draw = give encoder.beginRenderPass(descriptor: …);` and `encoder = give draw.end();`. Recording on the
+  encoder while the pass is open, or finishing it with the pass open, no longer compiles, where it was an error at
+  `finish()`. `RenderPass` is no longer copyable and has no `adopt`.
 - **New: compute** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, GPU-5's first part). `device.createComputePipeline(
   descriptor:)` from WebGPU's description (`ComputePipelineDescriptor.make(layout:, compute:)`, `ComputeState.make(
   module:, entryPoint:)` with `constant(name:, value:)`), `pipeline.getBindGroupLayout(index:)`, and the compute pass:

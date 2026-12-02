@@ -1,8 +1,9 @@
-// Must not compile: a compute pass holds its encoder (AGENTS.gpu.md item 19, decision 3), so the encoder is neither
-// recorded on nor finished while the pass is open, and no pass or encoder is copied to get round it. Each misuse below
-// is refused: three as a use of the encoder after it was moved, two as a type with no `copy`.
+// Must not compile: a pass holds its encoder (AGENTS.gpu.md item 19, decision 3), compute or render, so the encoder is
+// neither recorded on nor finished while the pass is open, and no pass or encoder is copied to get round it. Each misuse
+// below is refused: six as a use of the encoder after it was moved, three as a type with no `copy`.
 import {
     gpu::Device, gpu::CommandEncoder, gpu::CommandBuffer, gpu::Buffer, gpu::ComputePass, gpu::ComputePassDescriptor,
+    gpu::RenderPass, gpu::RenderPassDescriptor, gpu::Texture,
 };
 
 // a copy recorded on the encoder while its pass is open
@@ -42,6 +43,39 @@ unsafe fn void passCopied(ref Device device) {
 unsafe fn void encoderCopied(ref Device device) {
     CommandEncoder encoder = device.createCommandEncoder();
     CommandEncoder other = copy encoder;
+}
+
+// a texture copied out on the encoder while a render pass is open
+unsafe fn void copyBesideRender(ref Device device, const ref Texture t, const ref Buffer b) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    RenderPass pass = give encoder.beginRenderPass(descriptor: RenderPassDescriptor.make());
+    encoder.copyTextureToBuffer(texture: t, buffer: b, width: 1, height: 1, bytesPerRow: 256);
+    encoder = give pass.end();
+    CommandBuffer done = give encoder.finish();
+}
+
+// the encoder finished with a render pass open
+unsafe fn void finishedOpenRender(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    RenderPass pass = give encoder.beginRenderPass(descriptor: RenderPassDescriptor.make());
+    CommandBuffer done = give encoder.finish();
+}
+
+// a render pass begun while a compute pass is open
+unsafe fn void computeThenRender(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    ComputePass scatter = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    RenderPass draw = give encoder.beginRenderPass(descriptor: RenderPassDescriptor.make());
+    encoder = give draw.end();
+    CommandBuffer done = give encoder.finish();
+}
+
+// a render pass copied
+unsafe fn void renderCopied(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    RenderPass pass = give encoder.beginRenderPass(descriptor: RenderPassDescriptor.make());
+    RenderPass other = copy pass;
+    encoder = give pass.end();
 }
 
 fn uint8 main() { return 0; }

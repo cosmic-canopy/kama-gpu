@@ -1887,6 +1887,19 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       y and z counts, the offsets, the substitute), and the 3 x 2 x 4 dispatch, the offset case and the refused
       pipeline's dispatch were added for them.
 
+    **Part 2 built on 2026-12-02:** `beginRenderPass` takes the encoder and `RenderPass.end()` hands it back; the pass's
+    backend handle and its device's reference are released by `RenderPassHandle`, and `RenderPass` has no `copy` or
+    `adopt`. Every pass in `tests/`, `examples/clear` and `examples/triangle` moved (43), and `tests/src/passes.kama`'s two
+    read-back helpers take their encoder and hand it back, since a `ref` parameter cannot be consumed.
+    - **Red first:** the xfail's render half (a copy beside an open render pass, `finish` with one open, a render pass
+      begun beside a compute pass, a render pass copied) compiled on part 1's API: 4 uses after a move and 2 copies
+      refused, not 6 and 3. Green: 6 and 3; the tests unchanged, 378 natively and 347, 351 and 351 on the web.
+    - **COVERAGE.md 105 of 206,** lowered as a decision (`--lower-coverage`): `wgpuRenderPassEncoderAddRef` is no longer
+      called, since no render pass is copied.
+    - **Mutations: 2 of 2 caught** natively (kyoten's `.scratch/s55/gpu5/mutate2.py`): `end()` handing the encoder back
+      without ending the pass (53 cases failed), and the pass's handle holding no device, so a refusal inside it went
+      unreported (4). The xfail's step itself was shown to fail with the encoder copyable again, in part 1.
+
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it
   before writing code. A departure the production bar needs is made here and recorded above with its reason.

@@ -392,10 +392,10 @@ type resource PipelineRun {
                         float64 blue = kind == 6 ? 1.0 : 0.0;
                         RenderPassDescriptor passing = RenderPassDescriptor.make();
                         passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: 0.0, g: 0.0, b: blue, a: 0.0)));
-                        RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
+                        RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
                         pass.setPipeline(pipeline: p);
                         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-                        give pass.end();
+                        encoder = give pass.end();
                         encoder.copyTextureToBuffer(texture: target, buffer: b, width: SIDE, height: SIDE, bytesPerRow: ROW);
                         CommandBuffer commands = give encoder.finish();
                         match (this.queue) {
@@ -611,10 +611,10 @@ type resource PipelineRun {
                         CommandEncoder encoder = d.createCommandEncoder();
                         RenderPassDescriptor passing = RenderPassDescriptor.make();
                         passing.color(attachment: ColorAttachment.clearing(view: copy view, color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
-                        RenderPass pass = encoder.beginRenderPass(descriptor: give passing);
+                        RenderPass pass = give encoder.beginRenderPass(descriptor: give passing);
                         pass.setPipeline(pipeline: p);
                         pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
-                        give pass.end();
+                        encoder = give pass.end();
                         encoder.copyTextureToBuffer(texture: target, buffer: b, width: SIDE, height: SIDE, bytesPerRow: ROW);
                         CommandBuffer commands = give encoder.finish();
                         match (this.queue) {
