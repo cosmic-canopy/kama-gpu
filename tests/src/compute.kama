@@ -1,0 +1,714 @@
+// GPU-5's cases, compute, a step a tick on every leg (part 1): compute pipelines, the compute pass that holds its
+// encoder, dispatches, and `copyBufferToBuffer`, which reads a storage buffer back.
+//
+// The first case is @kama/graphics' scatter (its GFX-21, question 2): records written into a storage buffer at the slots
+// a second buffer names, one thread a word, as Bevy's sparse upload does, read back exactly. Every slot it names holds
+// its record and every other keeps the words it had, so a dispatch that placed nothing, or placed a record wrongly, is
+// seen.
+
+import {
+    core::println,
+    std::collections::DynamicArray, std::memory::replace,
+    gpu::Instance, gpu::AdapterOptions, gpu::AdapterRequest, gpu::AdapterStatus, gpu::PowerPreference,
+    gpu::Device, gpu::Queue, gpu::DeviceRequest, gpu::DeviceStatus, gpu::GpuError, gpu::DeviceErrors,
+    gpu::CommandEncoder, gpu::CommandBuffer, gpu::Buffer, gpu::BufferDescriptor, gpu::BufferUsage, gpu::BufferRead,
+    gpu::ReadStatus, gpu::ShaderStage, gpu::ShaderModule, gpu::ShaderModuleDescriptor,
+    gpu::BindGroupLayout, gpu::BindGroupLayoutDescriptor, gpu::BindingLayout, gpu::BufferBindingLayout,
+    gpu::BufferBindingType, gpu::PipelineLayout, gpu::PipelineLayoutDescriptor, gpu::BindGroup, gpu::BindGroupDescriptor,
+    gpu::BindingResource, gpu::BufferBinding, gpu::Layout,
+    gpu::ComputeState, gpu::ComputePipelineDescriptor, gpu::ComputePipeline, gpu::ComputePassDescriptor, gpu::ComputePass,
+    Verdicts, readOptions,
+};
+export { ComputeRun };
+
+comptime int32 SETTLE = 60;   // the most ticks a case waits for an error the browser owes, or a map
+comptime int32 QUIET = 10;    // the ticks a case waits to see that no error comes
+
+// The scatter's shape: 7 records of 48 words (192 bytes, GFX-21's record) into 100 slots, at slots out of order and at
+// both ends.
+comptime uint32 WORDS = 48;
+comptime uint32 SLOTS = 100;
+comptime uint32 RECORDS = 7;
+
+// The scatter, as Bevy's `sparse_buffer_update.wesl` shapes it: one thread a word.
+fn string scatterWgsl() { return "struct Sizes { words: u32, count: u32 }\n@group(0) @binding(0) var<storage, read_write> dest: array<u32>;\n@group(0) @binding(1) var<storage, read> src: array<u32>;\n@group(0) @binding(2) var<storage, read> slots: array<u32>;\n@group(0) @binding(3) var<uniform> sizes: Sizes;\n@compute @workgroup_size(64)\nfn place(@builtin(global_invocation_id) id: vec3<u32>) {\n    let i = id.x;\n    if (i >= sizes.words * sizes.count) { return; }\n    let record = i / sizes.words;\n    let word = i % sizes.words;\n    let at = slots[record] * sizes.words + word;\n    if (at >= arrayLength(&dest)) { return; }\n    dest[at] = src[record * sizes.words + word];\n}\n"; }
+
+// Each invocation writes the pipeline constant `VALUE` into its word.
+fn string overriddenWgsl() { return "override VALUE: u32 = 1u;\n@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(4)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) { out[id.x] = VALUE; }\n"; }
+
+// The first invocation of each workgroup counts it, and keeps the largest workgroup id it saw on each axis, plus one.
+fn string countingWgsl() { return "@group(0) @binding(0) var<storage, read_write> out: array<atomic<u32>>;\n@compute @workgroup_size(2)\nfn main(@builtin(local_invocation_index) i: u32, @builtin(workgroup_id) w: vec3<u32>) {\n    if (i == 0u) {\n        atomicAdd(&out[0], 1u);\n        atomicMax(&out[1], w.x + 1u);\n        atomicMax(&out[2], w.y + 1u);\n        atomicMax(&out[3], w.z + 1u);\n    }\n}\n"; }
+
+// Each invocation of one workgroup of 4 marks its word of the binding: 208 and up.
+fn string markingWgsl() { return "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(4)\nfn main(@builtin(local_invocation_index) i: u32) { out[i] = 208u + i; }\n"; }
+
+// The slots the scatter's records go to.
+fn DynamicArray<uint32> slotList() {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    list.add(item: 3);
+    list.add(item: 99);
+    list.add(item: 0);
+    list.add(item: 41);
+    list.add(item: 42);
+    list.add(item: 7);
+    list.add(item: 64);
+    return list;
+}
+
+// The instance buffer's words before the scatter: each its own.
+fn DynamicArray<uint32> oldWords() {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    for (uint32 i = 0; i < SLOTS * WORDS; i = i + 1) { list.add(item: 0xA0000000 + i); }
+    return list;
+}
+
+// The records' words, each telling its record and word apart.
+fn DynamicArray<uint32> recordWords() {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    for (uint32 r = 0; r < RECORDS; r = r + 1) {
+        for (uint32 w = 0; w < WORDS; w = w + 1) { list.add(item: 0x00B00000 + r * 1000 + w); }
+    }
+    return list;
+}
+
+// What the instance buffer holds after the scatter.
+fn DynamicArray<uint32> scattered() {
+    DynamicArray<uint32> want = oldWords();
+    DynamicArray<uint32> records = recordWords();
+    DynamicArray<uint32> slots = slotList();
+    for (isize r = 0; r < cast<isize>(RECORDS); r = r + 1) {
+        for (isize w = 0; w < cast<isize>(WORDS); w = w + 1) {
+            want[cast<isize>(slots[r]) * cast<isize>(WORDS) + w] = records[r * cast<isize>(WORDS) + w];
+        }
+    }
+    return want;
+}
+
+fn DynamicArray<uint32> filled(isize n, uint32 value) {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    for (isize i = 0; i < n; i = i + 1) { list.add(item: value); }
+    return list;
+}
+
+// `words`' bytes, little-endian, as WGSL's u32 and a buffer read back hold them.
+fn DynamicArray<uint8> bytesOf(const ref DynamicArray<uint32> words) {
+    DynamicArray<uint8> list = DynamicArray.empty();
+    for (isize i = 0; i < words.length(); i = i + 1) {
+        uint32 v = words[i];
+        list.add(item: truncate<uint8>(v));
+        list.add(item: truncate<uint8>(v >> 8));
+        list.add(item: truncate<uint8>(v >> 16));
+        list.add(item: truncate<uint8>(v >> 24));
+    }
+    return list;
+}
+
+// "" when `got` holds `want`'s words; else the first that differs, and how many do.
+fn string sameWords(const ref DynamicArray<uint8> got, const ref DynamicArray<uint32> want) {
+    if (got.length() != want.length() * 4) {
+        isize g = got.length();
+        isize w = want.length() * 4;
+        return "the read holds ${g} bytes, not ${w}";
+    }
+    isize wrong = 0;
+    string first = "";
+    for (isize i = 0; i < want.length(); i = i + 1) {
+        uint32 v = cast<uint32>(got[i * 4]) | (cast<uint32>(got[i * 4 + 1]) << 8) | (cast<uint32>(got[i * 4 + 2]) << 16)
+            | (cast<uint32>(got[i * 4 + 3]) << 24);
+        uint32 w = want[i];
+        if (v != w) {
+            if (wrong == 0) { first = "word ${i} is ${v}, not ${w}"; }
+            wrong = wrong + 1;
+        }
+    }
+    if (wrong == 0) { return ""; }
+    return "${wrong} word(s) wrong; " + first;
+}
+
+// The channel's reports, for a failure's words.
+fn string reportsSaid(const ref DeviceErrors errs) {
+    isize n = errs.reports().length();
+    if (n == 0) { return "nothing"; }
+    string first = errs.reports()[0].message();
+    return "${n} report(s), the first: ${first}";
+}
+
+// "" when `errs` holds one validation error whose words hold `saying` ("" for any words).
+fn string oneValidation(const ref DeviceErrors errs, const ref string saying) {
+    if (errs.reports().length() != 1) { return "want one error; " + reportsSaid(errs: errs); }
+    bool validation = match (errs.reports()[0].kind()) { case Validation: true; case _: false; };
+    string words = errs.reports()[0].message();
+    if (!validation) { return "not a validation error: ${words}"; }
+    if (!saying.isEmpty() && !words.contains(substring: saying)) { return "its words do not say '${saying}': ${words}"; }
+    return "";
+}
+
+// A storage buffer's binding layout seen by the compute stage.
+fn BindingLayout storageOf(BufferBindingType kind) {
+    BufferBindingLayout l = BufferBindingLayout.make();
+    l.kind = kind;
+    return BindingLayout::Buffer(layout: l);
+}
+
+type resource ComputeRun {
+    int32 stage = 0;
+    int32 waited = 0;
+    bool optional;   // `--adapter-optional`: no adapter here is a skip
+    Verdicts found;
+    Optional<Instance> instance = Optional::None;
+    Optional<AdapterRequest> adapterRequest = Optional::None;
+    Optional<DeviceRequest> deviceRequest = Optional::None;
+    Optional<Device> device = Optional::None;
+    Optional<Queue> queue = Optional::None;
+    Optional<Buffer> readBuffer = Optional::None;
+    Optional<BufferRead> reading = Optional::None;
+    DynamicArray<uint32> wanted;                  // the words the read should hold
+    Optional<ComputePipeline> refusedPipeline = Optional::None;   // the refused pipeline, and a group its layout takes
+    Optional<BindGroup> refusedGroup = Optional::None;
+
+    public ctor make(bool adapterOptional) {
+        this.optional = adapterOptional;
+        this.found = Verdicts.make();
+        this.wanted = DynamicArray.empty();
+    }
+
+    public fn ref Verdicts verdicts() { return this.found; }
+
+    // One tick's step: true once every case has run.
+    public unsafe fn bool step() {
+        this.waited = this.waited + 1;
+        if (this.stage == 0) { this.open(); }
+        else if (this.stage == 1) { this.awaitAdapter(); }
+        else if (this.stage == 2) { this.awaitDevice(); }
+        else if (this.stage == 10) { this.scatter(fromShader: false, next: 11); }
+        else if (this.stage == 11) { this.awaitRead(name: "records written at the slots a second buffer names, one thread a word, land there exactly, and every other slot keeps its words", next: 12); }
+        else if (this.stage == 12) { this.awaitNone(name: "and the scatter, its layout given, is taken with no error", next: 13); }
+        else if (this.stage == 13) { this.scatter(fromShader: true, next: 14); }
+        else if (this.stage == 14) { this.awaitRead(name: "a compute pipeline whose layout is Auto: its group 0 layout, read from the shader, makes the group it scatters with", next: 15); }
+        else if (this.stage == 15) { this.awaitNone(name: "and the scatter, its layout read from the shader, is taken with no error", next: 20); }
+        else if (this.stage == 20) { this.overridden(value: 77.0, next: 21); }
+        else if (this.stage == 21) { this.awaitRead(name: "a pipeline constant sets the shader's override", next: 22); }
+        else if (this.stage == 22) { this.awaitNone(name: "and the constant is taken with no error", next: 23); }
+        else if (this.stage == 23) { this.overridden(value: 0.0 / 0.0, next: 24); }
+        else if (this.stage == 24) { this.awaitOne(name: "a pipeline constant that is not a finite number is refused, one validation error in the package's words, not the end of a web program", saying: "not a finite number", next: 25); }
+        else if (this.stage == 25) { this.useRefused(next: 26); }
+        else if (this.stage == 26) { this.awaitOne(name: "and a dispatch with the refused pipeline is a validation error of its own: the pipeline handed back is invalid", saying: "", next: 30); }
+        else if (this.stage == 30) { this.copied(next: 31); }
+        else if (this.stage == 31) { this.awaitRead(name: "32 bytes copied from 16 bytes into a buffer to 8 bytes into another land there and nowhere else", next: 32); }
+        else if (this.stage == 32) { this.awaitNone(name: "and the copy is taken with no error", next: 33); }
+        else if (this.stage == 33) { this.badCopy(kind: 0, next: 34); }
+        else if (this.stage == 34) { this.awaitNone(name: "a copy of 0 bytes is taken with no error", next: 35); }
+        else if (this.stage == 35) { this.badCopy(kind: 1, next: 36); }
+        else if (this.stage == 36) { this.awaitOne(name: "a copy from an offset of 2, not a multiple of 4, is a validation error", saying: "", next: 37); }
+        else if (this.stage == 37) { this.badCopy(kind: 2, next: 38); }
+        else if (this.stage == 38) { this.awaitOne(name: "a copy of 6 bytes, not a multiple of 4, is a validation error", saying: "", next: 39); }
+        else if (this.stage == 39) { this.badCopy(kind: 3, next: 40); }
+        else if (this.stage == 40) { this.awaitOne(name: "a buffer copied into itself is a validation error", saying: "", next: 41); }
+        else if (this.stage == 41) { this.badCopy(kind: 4, next: 42); }
+        else if (this.stage == 42) { this.awaitOne(name: "a copy past the end of its source is a validation error", saying: "", next: 43); }
+        else if (this.stage == 43) { this.badCopy(kind: 5, next: 44); }
+        else if (this.stage == 44) { this.awaitOne(name: "a copy from a buffer without CopySrc is a validation error", saying: "", next: 45); }
+        else if (this.stage == 45) { this.badCopy(kind: 6, next: 46); }
+        else if (this.stage == 46) { this.awaitOne(name: "a copy of 2^60 bytes is a validation error, not the end of the program", saying: "", next: 50); }
+        else if (this.stage == 50) { this.counted(x: 0, y: 1, z: 1, next: 51); }
+        else if (this.stage == 51) { this.awaitRead(name: "a dispatch of no workgroups runs none", next: 52); }
+        else if (this.stage == 52) { this.awaitNone(name: "and it is taken with no error", next: 53); }
+        else if (this.stage == 53) { this.counted(x: 3, y: 1, z: 1, next: 54); }
+        else if (this.stage == 54) { this.awaitRead(name: "a dispatch of 3 workgroups runs each once", next: 55); }
+        else if (this.stage == 55) { this.awaitNone(name: "and it is taken with no error", next: 56); }
+        else if (this.stage == 56) { this.counted(x: 3, y: 2, z: 4, next: 57); }
+        else if (this.stage == 57) { this.awaitRead(name: "a dispatch of 3 x 2 x 4 workgroups runs each once, 3 along x, 2 along y and 4 along z", next: 58); }
+        else if (this.stage == 58) { this.awaitNone(name: "and it is taken with no error", next: 59); }
+        else if (this.stage == 59) { this.counted(x: 65536, y: 1, z: 1, next: 60); }
+        else if (this.stage == 60) { this.awaitOne(name: "a dispatch of 65,536 workgroups, past maxComputeWorkgroupsPerDimension, is a validation error", saying: "", next: 61); }
+        else if (this.stage == 61) { this.counted(x: 0x80000000, y: 1, z: 1, next: 62); }
+        else if (this.stage == 62) { this.awaitOne(name: "a dispatch of 2^31 workgroups is a validation error, not the end of the program", saying: "", next: 63); }
+        else if (this.stage == 63) { this.noEntry(next: 64); }
+        else if (this.stage == 64) { this.awaitOne(name: "a compute pipeline naming an entry point its module lacks is a validation error", saying: "", next: 65); }
+        else if (this.stage == 65) { this.layoutPast(index: 4, next: 66); }
+        else if (this.stage == 66) { this.awaitOne(name: "a compute pipeline's getBindGroupLayout past maxBindGroups is a validation error", saying: "", next: 67); }
+        else if (this.stage == 67) { this.layoutPast(index: 0x80000000, next: 68); }
+        else if (this.stage == 68) { this.awaitOne(name: "a compute pipeline's getBindGroupLayout at 2^31 is a validation error, not the end of the program", saying: "", next: 70); }
+        else if (this.stage == 70) { this.unended(next: 71); }
+        else if (this.stage == 71) { this.awaitNone(name: "a compute pass dropped unended takes its encoder with it, and nothing is reported", next: 80); }
+        else if (this.stage == 80) { this.offsets(next: 81); }
+        else if (this.stage == 81) { this.awaitRead(name: "a dynamic offset of 256 bytes moves a 16-byte binding there: the dispatch writes there and nowhere else", next: 82); }
+        else if (this.stage == 82) { this.awaitNone(name: "and the dispatch with its offset is taken with no error", next: 83); }
+        else if (this.stage == 83) { this.groupFar(next: 84); }
+        else if (this.stage == 84) { this.awaitOne(name: "a compute pass's bind group at index 2^31 is a validation error, not the end of the program", saying: "", next: 999); }
+        return this.stage >= 999;
+    }
+
+    unsafe fn void next(int32 to) { this.stage = to; this.waited = 0; }
+
+    unsafe fn void open() {
+        Result<Instance, GpuError> made = Instance.make();
+        match (give made) {
+            case Ok(value: inst): {
+                this.adapterRequest = Optional::Some(value: inst.requestAdapter(options: AdapterOptions.make(power: PowerPreference::Default)));
+                this.instance = Optional::Some(value: give inst);
+                this.next(to: 1);
+            }
+            case Err(error: e): { string why = e.message(); this.found.add(name: "an instance for the compute cases", why: give why); this.next(to: 999); }
+        };
+    }
+
+    unsafe fn void awaitAdapter() {
+        if (this.adapterRequest.isNone()) { this.next(to: 999); return; }
+        AdapterStatus s = match (this.adapterRequest) {
+            case Some(value: r): r.poll();
+            case None: AdapterStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (!pending) { this.adapterRequest = Optional::None; }
+        match (give s) {
+            case Pending: { }
+            case Ready(adapter: a): {
+                this.deviceRequest = Optional::Some(value: a.requestDevice(options: readOptions()));
+                this.next(to: 2);
+            }
+            case Failed(error: e): {
+                bool none = match (e) { case NoAdapter(words: w): true; case _: false; };
+                if (none && this.optional) {
+                    println(s: "skip the compute cases: there is no WebGPU adapter here (--adapter-optional)");
+                } else {
+                    string why = e.message();
+                    this.found.add(name: "an adapter for the compute cases", why: give why);
+                }
+                this.next(to: 999);
+            }
+        };
+    }
+
+    unsafe fn void awaitDevice() {
+        if (this.deviceRequest.isNone()) { this.next(to: 999); return; }
+        DeviceStatus s = match (this.deviceRequest) {
+            case Some(value: r): r.poll();
+            case None: DeviceStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (!pending) { this.deviceRequest = Optional::None; }
+        match (give s) {
+            case Pending: { }
+            case Ready(device: d, queue: q): {
+                this.device = Optional::Some(value: give d);
+                this.queue = Optional::Some(value: give q);
+                this.next(to: 10);
+            }
+            case Failed(error: e): { string why = e.message(); this.found.add(name: "a device for the compute cases", why: give why); this.next(to: 999); }
+        };
+    }
+
+    unsafe fn Optional<DeviceErrors> drain() {
+        match (this.device) {
+            case Some(value: d): { return Optional::Some(value: d.takeErrors()); }
+            case None: { return Optional::None; }
+        };
+    }
+
+    // An empty command buffer submitted: on the web, what lets a pending error through to the channel.
+    unsafe fn void flush() {
+        match (this.device) {
+            case Some(value: d): {
+                match (this.queue) {
+                    case Some(value: q): { CommandEncoder enc = d.createCommandEncoder(); CommandBuffer cb = give enc.finish(); q.submit(commands: give cb); }
+                    case None: { }
+                };
+            }
+            case None: { }
+        };
+    }
+
+    // Once QUIET ticks have passed, the channel holds nothing.
+    unsafe fn void awaitNone(const ref string name, int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        if (this.waited < QUIET) { return; }
+        Optional<DeviceErrors> got = this.drain();
+        string why = match (got) {
+            case Some(value: errs): errs.isEmpty() ? "" : "the channel holds " + reportsSaid(errs: errs);
+            case None: "no device";
+        };
+        this.found.add(name: copy name, why: give why);
+        this.next(to: next);
+    }
+
+    // Once an error arrives, or SETTLE ticks pass: one validation error, whose words hold `saying`.
+    unsafe fn void awaitOne(const ref string name, const ref string saying, int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        Optional<DeviceErrors> got = this.drain();
+        bool none = match (got) { case Some(value: errs): errs.isEmpty(); case None: true; };
+        if (none && this.waited < SETTLE) { return; }
+        string why = match (got) {
+            case Some(value: errs): oneValidation(errs: errs, saying: saying);
+            case None: "no device";
+        };
+        this.found.add(name: copy name, why: give why);
+        this.next(to: next);
+    }
+
+    // A buffer on the run's device, labelled, holding `words` if any.
+    unsafe fn Buffer buffer(uint64 size, BufferUsage usage, string label, const ref DynamicArray<uint32> words) {
+        BufferDescriptor bd = BufferDescriptor.make(size: size, usage: usage);
+        bd.label(text: give label);
+        Buffer b = match (this.device) {
+            case Some(value: d): d.createBuffer(descriptor: give bd);
+            case None: { panic(msg: "the compute cases make buffers only once the device is there"); }
+        };
+        if (words.length() > 0) {
+            DynamicArray<uint8> bytes = bytesOf(words: words);
+            match (this.queue) { case Some(value: q): { q.writeBuffer(buffer: b, offset: 0, data: bytes.view()); } case None: { } };
+        }
+        return b;
+    }
+
+    unsafe fn ShaderModule shader(const ref string wgsl, string label) {
+        ShaderModuleDescriptor md = ShaderModuleDescriptor.make(wgsl: copy wgsl);
+        md.label(text: give label);
+        return match (this.device) {
+            case Some(value: d): d.createShaderModule(descriptor: give md);
+            case None: { panic(msg: "the compute cases make modules only once the device is there"); }
+        };
+    }
+
+    unsafe fn ComputePipeline pipeline(ComputePipelineDescriptor descriptor) {
+        return match (this.device) {
+            case Some(value: d): d.createComputePipeline(descriptor: give descriptor);
+            case None: { panic(msg: "the compute cases make pipelines only once the device is there"); }
+        };
+    }
+
+    unsafe fn BindGroup group(BindGroupDescriptor descriptor) {
+        return match (this.device) {
+            case Some(value: d): d.createBindGroup(descriptor: give descriptor);
+            case None: { panic(msg: "the compute cases make groups only once the device is there"); }
+        };
+    }
+
+    unsafe fn BindGroupLayout groupLayout(BindGroupLayoutDescriptor descriptor) {
+        return match (this.device) {
+            case Some(value: d): d.createBindGroupLayout(descriptor: give descriptor);
+            case None: { panic(msg: "the compute cases make layouts only once the device is there"); }
+        };
+    }
+
+    unsafe fn PipelineLayout pipelineLayout(PipelineLayoutDescriptor descriptor) {
+        return match (this.device) {
+            case Some(value: d): d.createPipelineLayout(descriptor: give descriptor);
+            case None: { panic(msg: "the compute cases make layouts only once the device is there"); }
+        };
+    }
+
+    unsafe fn CommandEncoder encoder() {
+        return match (this.device) {
+            case Some(value: d): d.createCommandEncoder();
+            case None: { panic(msg: "the compute cases encode only once the device is there"); }
+        };
+    }
+
+    // A refused recording finished and dropped unsubmitted: a browser would report its submit as a second error.
+    unsafe fn void unsent(CommandEncoder enc) {
+        CommandBuffer done = give enc.finish();
+    }
+
+    unsafe fn void submitted(CommandEncoder enc) {
+        CommandBuffer cb = give enc.finish();
+        match (this.queue) { case Some(value: q): { q.submit(commands: give cb); } case None: { CommandBuffer unsent = give cb; } };
+    }
+
+    // One dispatch of `pipeline` with `group` at index 0 over `x` x `y` x `z` workgroups, submitted.
+    unsafe fn void dispatched(const ref ComputePipeline pipeline, const ref BindGroup group, uint32 x, uint32 y, uint32 z,
+                              bool send) {
+        CommandEncoder enc = this.encoder();
+        ComputePassDescriptor pd = ComputePassDescriptor.make();
+        pd.label(text: "a compute case's pass");
+        ComputePass pass = give enc.beginComputePass(descriptor: give pd);
+        pass.setPipeline(pipeline: pipeline);
+        pass.setBindGroup(index: 0, group: group);
+        pass.dispatchWorkgroups(workgroupCountX: x, workgroupCountY: y, workgroupCountZ: z);
+        CommandEncoder after = give pass.end();
+        if (send) { this.submitted(enc: give after); } else { this.unsent(enc: give after); }
+    }
+
+    // `source`'s first `size` bytes copied into a readable buffer and mapped; `want` is what they should hold.
+    unsafe fn void readBack(const ref Buffer source, uint64 size, DynamicArray<uint32> want, int32 next) {
+        DynamicArray<uint32> none = DynamicArray.empty();
+        Buffer readable = this.buffer(size: size, usage: BufferUsage::MapRead | BufferUsage::CopyDst, label: "compute read back", words: none);
+        CommandEncoder enc = this.encoder();
+        enc.copyBufferToBuffer(source: source, sourceOffset: 0, destination: readable, destinationOffset: 0, size: size);
+        this.submitted(enc: give enc);
+        this.reading = Optional::Some(value: readable.mapRead(offset: 0, size: size));
+        this.readBuffer = Optional::Some(value: give readable);
+        this.wanted = give want;
+        this.next(to: next);
+    }
+
+    // The read mapped, its words held to what was wanted.
+    unsafe fn void awaitRead(const ref string name, int32 next) {
+        match (this.device) { case Some(value: d): { d.poll(wait: true); } case None: { } };
+        ReadStatus s = match (this.reading) {
+            case Some(value: r): r.poll();
+            case None: ReadStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (pending && this.waited < SETTLE) { return; }
+        string why = match (s) {
+            case Pending: "the map did not finish";
+            case Failed(error: e): e.message();
+            case Ready: "";
+        };
+        if (why.isEmpty()) {
+            DynamicArray<uint8> got = match (this.reading) { case Some(value: r): r.bytes(); case None: DynamicArray.empty(); };
+            why = sameWords(got: got, want: this.wanted);
+        }
+        this.reading = Optional::None;
+        this.readBuffer = Optional::None;
+        this.found.add(name: copy name, why: give why);
+        this.next(to: next);
+    }
+
+    // The scatter: its layout given (as @kama/graphics will make it), or read from the shader (`fromShader`).
+    unsafe fn void scatter(bool fromShader, int32 next) {
+        DynamicArray<uint32> old = oldWords();
+        DynamicArray<uint32> records = recordWords();
+        DynamicArray<uint32> slots = slotList();
+        DynamicArray<uint32> sizes = DynamicArray.empty();
+        sizes.add(item: WORDS);
+        sizes.add(item: RECORDS);
+        sizes.add(item: 0);
+        sizes.add(item: 0);
+        uint64 instanceBytes = cast<uint64>(SLOTS * WORDS * 4);
+        Buffer instances = this.buffer(size: instanceBytes, usage: BufferUsage::Storage | BufferUsage::CopyDst | BufferUsage::CopySrc,
+                                       label: "instances", words: old);
+        Buffer source = this.buffer(size: cast<uint64>(RECORDS * WORDS * 4), usage: BufferUsage::Storage | BufferUsage::CopyDst,
+                                    label: "records", words: records);
+        Buffer named = this.buffer(size: cast<uint64>(RECORDS * 4), usage: BufferUsage::Storage | BufferUsage::CopyDst,
+                                   label: "slots", words: slots);
+        Buffer shape = this.buffer(size: 16, usage: BufferUsage::Uniform | BufferUsage::CopyDst, label: "sizes", words: sizes);
+        ShaderModule m = this.shader(wgsl: scatterWgsl(), label: "scatter");
+        Layout layout = Layout::Auto;
+        Optional<BindGroupLayout> given = Optional::None;
+        if (!fromShader) {
+            BindGroupLayoutDescriptor ld = BindGroupLayoutDescriptor.make();
+            ld.entry(binding: 0, visibility: ShaderStage::Compute, layout: storageOf(kind: BufferBindingType::Storage));
+            ld.entry(binding: 1, visibility: ShaderStage::Compute, layout: storageOf(kind: BufferBindingType::ReadOnlyStorage));
+            ld.entry(binding: 2, visibility: ShaderStage::Compute, layout: storageOf(kind: BufferBindingType::ReadOnlyStorage));
+            ld.entry(binding: 3, visibility: ShaderStage::Compute, layout: BindingLayout::Buffer(layout: BufferBindingLayout.make()));
+            ld.label(text: "the scatter's group");
+            match (this.device) {
+                case Some(value: d): {
+                    BindGroupLayout bgl = d.createBindGroupLayout(descriptor: give ld);
+                    PipelineLayoutDescriptor pld = PipelineLayoutDescriptor.make();
+                    pld.group(layout: copy bgl);
+                    layout = Layout::Explicit(layout: d.createPipelineLayout(descriptor: give pld));
+                    given = Optional::Some(value: give bgl);
+                }
+                case None: { BindGroupLayoutDescriptor unused = give ld; }
+            };
+        }
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: give layout,
+                                                                     compute: ComputeState.make(module: give m, entryPoint: "place"));
+        cd.label(text: "the scatter");
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupLayout groupLayout = match (give given) {
+            case Some(value: l): give l;
+            case None: p.getBindGroupLayout(index: 0);
+        };
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: give groupLayout);
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy instances)));
+        gd.entry(binding: 1, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy source)));
+        gd.entry(binding: 2, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy named)));
+        gd.entry(binding: 3, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy shape)));
+        gd.label(text: "the scatter's buffers");
+        BindGroup g = this.group(descriptor: give gd);
+        this.dispatched(pipeline: p, group: g, x: (RECORDS * WORDS + 63) / 64, y: 1, z: 1, send: true);
+        this.readBack(source: instances, size: instanceBytes, want: scattered(), next: next);
+    }
+
+    // 8 words each set to the pipeline constant `value`, the layout given. A refused pipeline and a group its layout takes
+    // are kept for the case after, which dispatches with them.
+    unsafe fn void overridden(float64 value, int32 next) {
+        DynamicArray<uint32> zero = filled(n: 8, value: 0);
+        Buffer outBuffer = this.buffer(size: 32, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                       label: "overridden", words: zero);
+        BindGroupLayoutDescriptor ld = BindGroupLayoutDescriptor.make();
+        ld.entry(binding: 0, visibility: ShaderStage::Compute, layout: storageOf(kind: BufferBindingType::Storage));
+        BindGroupLayout bgl = this.groupLayout(descriptor: give ld);
+        PipelineLayoutDescriptor pld = PipelineLayoutDescriptor.make();
+        pld.group(layout: copy bgl);
+        ComputeState cs = ComputeState.make(module: this.shader(wgsl: overriddenWgsl(), label: "overridden"), entryPoint: "main");
+        cs.constant(name: "VALUE", value: value);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Explicit(layout: this.pipelineLayout(descriptor: give pld)),
+                                                                     compute: give cs);
+        cd.label(text: "an overridden value");
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: give bgl);
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy outBuffer)));
+        BindGroup g = this.group(descriptor: give gd);
+        if (value != 77.0) {
+            this.refusedPipeline = Optional::Some(value: give p);
+            this.refusedGroup = Optional::Some(value: give g);
+            this.next(to: next);
+            return;
+        }
+        this.dispatched(pipeline: p, group: g, x: 2, y: 1, z: 1, send: true);
+        this.readBack(source: outBuffer, size: 32, want: filled(n: 8, value: 77), next: next);
+    }
+
+    // A dispatch with the refused pipeline and a group its layout takes: an error only if the pipeline is invalid.
+    unsafe fn void useRefused(int32 next) {
+        Optional<ComputePipeline> keptPipeline = replace(place: this.refusedPipeline, with: Optional::None);
+        Optional<BindGroup> keptGroup = replace(place: this.refusedGroup, with: Optional::None);
+        match (keptPipeline) {
+            case Some(value: rp): {
+                match (keptGroup) {
+                    case Some(value: rg): { this.dispatched(pipeline: rp, group: rg, x: 2, y: 1, z: 1, send: false); }
+                    case None: { }
+                };
+            }
+            case None: { }
+        };
+        this.next(to: next);
+    }
+
+    // 32 bytes from 16 bytes into `a` copied to 8 bytes into `b`, which is otherwise zero.
+    unsafe fn void copied(int32 next) {
+        DynamicArray<uint32> counting = DynamicArray.empty();
+        for (uint32 i = 0; i < 16; i = i + 1) { counting.add(item: 0xC0000000 + i); }
+        DynamicArray<uint32> none = DynamicArray.empty();
+        Buffer a = this.buffer(size: 64, usage: BufferUsage::CopySrc | BufferUsage::CopyDst, label: "copied from", words: counting);
+        Buffer b = this.buffer(size: 64, usage: BufferUsage::MapRead | BufferUsage::CopyDst, label: "copied into", words: none);
+        CommandEncoder enc = this.encoder();
+        enc.copyBufferToBuffer(source: a, sourceOffset: 16, destination: b, destinationOffset: 8, size: 32);
+        this.submitted(enc: give enc);
+        DynamicArray<uint32> want = filled(n: 16, value: 0);
+        for (isize i = 0; i < 8; i = i + 1) { want[2 + i] = counting[4 + i]; }
+        this.reading = Optional::Some(value: b.mapRead(offset: 0, size: 64));
+        this.readBuffer = Optional::Some(value: give b);
+        this.wanted = give want;
+        this.next(to: next);
+    }
+
+    // A copy WebGPU takes (0 bytes) or refuses, by `kind`.
+    unsafe fn void badCopy(int32 kind, int32 next) {
+        DynamicArray<uint32> none = DynamicArray.empty();
+        Buffer a = this.buffer(size: 256, usage: BufferUsage::CopySrc | BufferUsage::CopyDst, label: "a", words: none);
+        Buffer b = this.buffer(size: 256, usage: BufferUsage::CopySrc | BufferUsage::CopyDst, label: "b", words: none);
+        Buffer c = this.buffer(size: 256, usage: BufferUsage::CopyDst, label: "c, with no CopySrc", words: none);
+        CommandEncoder enc = this.encoder();
+        if (kind == 0) { enc.copyBufferToBuffer(source: a, sourceOffset: 0, destination: b, destinationOffset: 0, size: 0); }
+        if (kind == 1) { enc.copyBufferToBuffer(source: a, sourceOffset: 2, destination: b, destinationOffset: 0, size: 4); }
+        if (kind == 2) { enc.copyBufferToBuffer(source: a, sourceOffset: 0, destination: b, destinationOffset: 0, size: 6); }
+        if (kind == 3) { enc.copyBufferToBuffer(source: a, sourceOffset: 0, destination: a, destinationOffset: 128, size: 64); }
+        if (kind == 4) { enc.copyBufferToBuffer(source: a, sourceOffset: 128, destination: b, destinationOffset: 0, size: 256); }
+        if (kind == 5) { enc.copyBufferToBuffer(source: c, sourceOffset: 0, destination: b, destinationOffset: 0, size: 4); }
+        if (kind == 6) { enc.copyBufferToBuffer(source: a, sourceOffset: 0, destination: b, destinationOffset: 0, size: 0x1000000000000000); }
+        if (kind == 0) { this.submitted(enc: give enc); } else { this.unsent(enc: give enc); }
+        this.next(to: next);
+    }
+
+    // A dispatch of `x` x `y` x `z` workgroups, each counting itself once and the largest id on each axis kept; read back
+    // unless WebGPU refuses it.
+    unsafe fn void counted(uint32 x, uint32 y, uint32 z, int32 next) {
+        DynamicArray<uint32> zero = filled(n: 4, value: 0);
+        Buffer outBuffer = this.buffer(size: 16, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                       label: "counted", words: zero);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: countingWgsl(), label: "counting"), entryPoint: "main"));
+        cd.label(text: "counting workgroups");
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: p.getBindGroupLayout(index: 0));
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy outBuffer)));
+        BindGroup g = this.group(descriptor: give gd);
+        this.dispatched(pipeline: p, group: g, x: x, y: y, z: z, send: x <= 65535);
+        if (x <= 65535) {
+            DynamicArray<uint32> want = filled(n: 4, value: 0);
+            if (x > 0) {
+                want[0] = x * y * z;
+                want[1] = x;
+                want[2] = y;
+                want[3] = z;
+            }
+            this.readBack(source: outBuffer, size: 16, want: give want, next: next);
+        } else {
+            this.next(to: next);
+        }
+    }
+
+    // A storage binding of 16 bytes with a dynamic offset of 256: one workgroup writes its four words there.
+    unsafe fn void offsets(int32 next) {
+        DynamicArray<uint32> zero = filled(n: 128, value: 0);
+        Buffer outBuffer = this.buffer(size: 512, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                       label: "offset into", words: zero);
+        BufferBindingLayout bl = BufferBindingLayout.make();
+        bl.kind = BufferBindingType::Storage;
+        bl.hasDynamicOffset = true;
+        BindGroupLayoutDescriptor ld = BindGroupLayoutDescriptor.make();
+        ld.entry(binding: 0, visibility: ShaderStage::Compute, layout: BindingLayout::Buffer(layout: bl));
+        BindGroupLayout bgl = this.groupLayout(descriptor: give ld);
+        PipelineLayoutDescriptor pld = PipelineLayoutDescriptor.make();
+        pld.group(layout: copy bgl);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Explicit(layout: this.pipelineLayout(descriptor: give pld)),
+            compute: ComputeState.make(module: this.shader(wgsl: markingWgsl(), label: "marking"), entryPoint: "main"));
+        cd.label(text: "marking at an offset");
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: give bgl);
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.range(buffer: copy outBuffer, offset: 0, size: 16)));
+        BindGroup g = this.group(descriptor: give gd);
+        DynamicArray<uint32> at = DynamicArray.empty();
+        at.add(item: 256);
+        CommandEncoder enc = this.encoder();
+        ComputePass pass = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+        pass.setPipeline(pipeline: p);
+        pass.setBindGroupWithOffsets(index: 0, group: g, offsets: at.view());
+        pass.dispatchWorkgroups(workgroupCountX: 1, workgroupCountY: 1, workgroupCountZ: 1);
+        CommandEncoder after = give pass.end();
+        this.submitted(enc: give after);
+        DynamicArray<uint32> want = filled(n: 128, value: 0);
+        for (isize i = 0; i < 4; i = i + 1) { want[64 + i] = 208 + cast<uint32>(i); }
+        this.readBack(source: outBuffer, size: 512, want: give want, next: next);
+    }
+
+    // A group set at index 2^31 in a compute pass, the recording refused and dropped.
+    unsafe fn void groupFar(int32 next) {
+        DynamicArray<uint32> zero = filled(n: 4, value: 0);
+        Buffer outBuffer = this.buffer(size: 16, usage: BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                       label: "a far group's", words: zero);
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: countingWgsl(), label: "counting"), entryPoint: "main"));
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: p.getBindGroupLayout(index: 0));
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy outBuffer)));
+        BindGroup g = this.group(descriptor: give gd);
+        CommandEncoder enc = this.encoder();
+        ComputePass pass = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+        pass.setPipeline(pipeline: p);
+        pass.setBindGroup(index: 0x80000000, group: g);
+        pass.dispatchWorkgroups(workgroupCountX: 1, workgroupCountY: 1, workgroupCountZ: 1);
+        CommandEncoder after = give pass.end();
+        this.unsent(enc: give after);
+        this.next(to: next);
+    }
+
+    unsafe fn void noEntry(int32 next) {
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: countingWgsl(), label: "counting"), entryPoint: "nothere"));
+        cd.label(text: "no such entry point");
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        this.next(to: next);
+    }
+
+    unsafe fn void layoutPast(uint32 index, int32 next) {
+        ComputePipelineDescriptor cd = ComputePipelineDescriptor.make(layout: Layout::Auto,
+            compute: ComputeState.make(module: this.shader(wgsl: countingWgsl(), label: "counting"), entryPoint: "main"));
+        ComputePipeline p = this.pipeline(descriptor: give cd);
+        BindGroupLayout past = p.getBindGroupLayout(index: index);
+        this.next(to: next);
+    }
+
+    // A pass begun and dropped unended, its encoder inside it: nothing is recorded, and nothing reported.
+    unsafe fn void unended(int32 next) {
+        CommandEncoder enc = this.encoder();
+        ComputePass pass = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+        this.next(to: next);
+    }
+}

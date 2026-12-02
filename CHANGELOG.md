@@ -5,6 +5,16 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **New: compute** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, GPU-5's first part). `device.createComputePipeline(
+  descriptor:)` from WebGPU's description (`ComputePipelineDescriptor.make(layout:, compute:)`, `ComputeState.make(
+  module:, entryPoint:)` with `constant(name:, value:)`), `pipeline.getBindGroupLayout(index:)`, and the compute pass:
+  `encoder.beginComputePass(descriptor:)`, `setPipeline`, `setBindGroup`, `setBindGroupWithOffsets` and
+  `dispatchWorkgroups`. **A compute pass holds its encoder:** `beginComputePass` takes it and `pass.end()` hands it back,
+  so recording on the encoder while the pass is open, or finishing it with the pass open, does not compile. **Changed:
+  `CommandEncoder` is no longer copyable**, so no copy can be recorded on beside a pass. A helper that opens a pass on an
+  encoder takes the encoder and hands it back, since a `ref` parameter cannot be consumed.
+- **New: `encoder.copyBufferToBuffer(source:, sourceOffset:, destination:, destinationOffset:, size:)`** (2026-12-02;
+  item 19, decision 1), brought forward from GPU-8: how a storage buffer is read back.
 - **Fixed: natively, a buffer written every frame piled up memory until the process ended** (2026-11-27, kama 0.9.1033;
   AGENTS.gpu.md item 18). Before every submit and every map the package asks whether the device can still take work,
   and it asked by finishing an empty encoder and releasing the command buffer unsubmitted, which wgpu-native v29.0.1.1

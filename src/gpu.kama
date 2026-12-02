@@ -113,6 +113,12 @@ import {
     gpu::native::WGPUBlendOperation, gpu::native::WGPUCullMode, gpu::native::WGPUFrontFace, gpu::native::WGPUIndexFormat,
     gpu::native::WGPUOptionalBool, gpu::native::WGPUPrimitiveTopology, gpu::native::WGPUStencilOperation,
     gpu::native::WGPUVertexStepMode,
+    gpu::native::deviceCreateComputePipeline, gpu::native::computePipelineAddRef, gpu::native::computePipelineRelease,
+    gpu::native::computePipelineGetBindGroupLayout, gpu::native::commandEncoderBeginComputePass,
+    gpu::native::computePassEncoderSetPipeline, gpu::native::computePassEncoderSetBindGroup,
+    gpu::native::computePassEncoderDispatchWorkgroups, gpu::native::computePassEncoderEnd,
+    gpu::native::computePassEncoderRelease, gpu::native::commandEncoderCopyBufferToBuffer,
+    gpu::native::WGPUComputePipelineDescriptor, gpu::native::WGPUComputePassDescriptor,
     window::Window, window::NativeWindow, window::NativeKind, window::Size,
 };
 
@@ -138,6 +144,7 @@ export {
     BlendFactor, VertexStepMode, PrimitiveState, MultisampleState, StencilFaceState, DepthStencilState, BlendComponent,
     BlendState, ColorTargetState, VertexBufferLayout, VertexState, FragmentState, Layout, RenderPipelineDescriptor,
     RenderPipeline, PipelineRequest, PipelineStatus, PipelineError, PipelineErrorReason,
+    ComputeState, ComputePipelineDescriptor, ComputePipeline, ComputePassDescriptor, ComputePass,
 };
 
 comptime int32 MESSAGE_BYTES = 512;
@@ -1309,6 +1316,26 @@ type resource Device implements Copyable<This>(bare: give) {
                                      fragmentStage: give fragmentStage, pool: copy this.pool);
     }
 
+    // A compute pipeline as `descriptor` describes it (WebGPU's `createComputePipeline`; GPU-5). It is handed back at
+    // once, its error reported as every error is, to the device's channel or a scope. A pipeline constant that is not a
+    // finite number, which a browser throws on, is refused in the package's words, and the pipeline handed back is
+    // invalid (decision 9).
+    public unsafe fn ComputePipeline createComputePipeline(ComputePipelineDescriptor descriptor) {
+        string what = "the compute pipeline '" + descriptor.labelled + "'";
+        string refused = constantRefusal(names: descriptor.computeState.constantNames,
+                                         values: descriptor.computeState.constantValues, what: what);
+        LoweredCompute lowered = LoweredCompute.fromDescription(descriptor: descriptor);
+        if (refused.isEmpty()) {
+            UnsafePtr raw = deviceCreateComputePipeline(device: this.handle, descriptor: lowered.pointer());
+            return ComputePipeline.fromDevice(raw: raw, block: this.hold.raw());
+        }
+        this.refuse(words: refused);
+        quietBegin(device: this.handle);
+        UnsafePtr substitute = deviceCreateComputePipeline(device: this.handle, descriptor: lowered.substitutePointer());
+        quietEnd(device: this.handle);
+        return ComputePipeline.fromDevice(raw: substitute, block: this.hold.raw());
+    }
+
     // Why the package refuses `descriptor` on this device, or "" (decision 9): a pipeline constant or a depth bias that
     // is not a finite number, a format or a blend factor whose feature the device lacks (a browser throws on each), and
     // a depth write to a format with no depth (wgpu-native ends the process on it). Then what wgpu-native takes and
@@ -2234,6 +2261,7 @@ type resource BindGroupLayout implements Copyable<This>(bare: give) {
 
     friend Device::createBindGroupLayout[fromDevice];
     friend RenderPipeline::getBindGroupLayout[fromDevice];
+    friend ComputePipeline::getBindGroupLayout[fromDevice];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
@@ -3383,6 +3411,121 @@ type resource RenderPipeline implements Copyable<This>(bare: give) {
     unsafe ~RenderPipeline() { if (this.handle != null) { renderPipelineRelease(renderPipeline: this.handle); } }
 }
 
+// ---- compute pipelines (GPU-5) -----------------------------------------------------------------------------------
+
+// WebGPU's `GPUProgrammableStage` as a compute pipeline's stage: its module and entry point, and its pipeline constants.
+type resource ComputeState {
+    ShaderModule shader;
+    string entry;
+    DynamicArray<string> constantNames;
+    DynamicArray<float64> constantValues;
+
+    friend LoweredCompute::fromDescription[...];
+    friend Device::createComputePipeline[...];
+
+    public ctor make(ShaderModule module, string entryPoint) {
+        this.shader = give module;
+        this.entry = give entryPoint;
+        this.constantNames = DynamicArray.empty();
+        this.constantValues = DynamicArray.empty();
+    }
+    // The pipeline-overridable constant `name` (a WGSL `override`) set to `value`. A value that is not a finite number
+    // is refused (decision 9).
+    public fn void constant(string name, float64 value) {
+        this.constantNames.add(item: give name);
+        this.constantValues.add(item: value);
+    }
+}
+
+// WebGPU's `GPUComputePipelineDescriptor` (AGENTS.gpu.md item 12, decision 1): its layout and its compute stage, which
+// WebGPU requires, and a label.
+type resource ComputePipelineDescriptor {
+    Layout layoutChoice;
+    ComputeState computeState;
+    string labelled = "";
+
+    friend LoweredCompute::fromDescription[...];
+    friend Device::createComputePipeline[...];
+
+    public ctor make(Layout layout, ComputeState compute) {
+        this.layoutChoice = give layout;
+        this.computeState = give compute;
+    }
+    public fn void label(string text) { this.labelled = give text; }
+    public const fn const ref string labelText() { return this.labelled; }
+}
+
+// webgpu.h's description of a compute pipeline, lowered from a `ComputePipelineDescriptor`. It holds the constants its
+// pointer reaches, and borrows its strings from the description, so both must outlive the call it is handed to.
+type resource LoweredCompute {
+    DynamicArray<WGPUConstantEntry> constants;
+    WGPUComputePipelineDescriptor described;
+    string absent = "kama-gpu: a refused compute pipeline";   // no WGSL name: the substitute's entry point
+
+    friend Device::createComputePipeline[pointer, substitutePointer];
+
+    public unsafe ctor fromDescription(const ref ComputePipelineDescriptor descriptor) {
+        this.constants = DynamicArray.empty();
+        this.described = WGPUComputePipelineDescriptor.zero();
+        this.described.label = labelOf(text: descriptor.labelled);
+        match (descriptor.layoutChoice) {
+            case Auto: { }
+            case Explicit(layout: l): { this.described.layout = l.raw(); }
+        };
+        isize i = 0;
+        while (i < descriptor.computeState.constantNames.length()) {
+            this.constants.add(item: constantOf(name: descriptor.computeState.constantNames[i],
+                                                value: descriptor.computeState.constantValues[i]));
+            i = i + 1;
+        }
+        this.described.compute.module = descriptor.computeState.shader.raw();
+        this.described.compute.entryPoint = labelOf(text: descriptor.computeState.entry);
+        this.described.compute.constantCount = cast<usize>(this.constants.length());
+        this.described.compute.constants = cast<UnsafePtr>(this.constants.dataPtrMut());
+    }
+
+    // The description, for the call.
+    unsafe fn UnsafePtr pointer() { return cast<UnsafePtr>(addr(of: this.described)); }
+
+    // The same pipeline with no constants, naming an entry point no WGSL can declare, which WebGPU refuses on both legs:
+    // what a refused description is replaced by, so the pipeline handed back is invalid (decision 9).
+    unsafe fn UnsafePtr substitutePointer() {
+        this.described.compute.constantCount = 0;
+        this.described.compute.entryPoint = labelOf(text: this.absent);
+        return cast<UnsafePtr>(addr(of: this.described));
+    }
+}
+
+type resource ComputePipeline implements Copyable<This>(bare: give) {
+    UnsafePtr handle;
+    StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+
+    friend Device::createComputePipeline[fromDevice];
+
+    // One made elsewhere; it takes over one reference, and holds no device state.
+    public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block) {
+        this.handle = raw;
+        this.hold = StateHold.make(block: block);
+    }
+    public unsafe ctor copy(ref ComputePipeline source) {
+        this.handle = source.handle;
+        computePipelineAddRef(computePipeline: this.handle);
+        this.hold = copy source.hold;
+    }
+    public unsafe const fn UnsafePtr raw() { return this.handle; }
+
+    // The layout of bind group `index` (WebGPU's `getBindGroupLayout`), read from the shader of a pipeline made with
+    // `Layout::Auto`. An index past the device's maxBindGroups is a validation error; one at 2^31 or above is clamped,
+    // where emdawnwebgpu would hand a browser a negative number (decision 9).
+    public unsafe fn BindGroupLayout getBindGroupLayout(uint32 index) {
+        UnsafePtr raw = computePipelineGetBindGroupLayout(computePipeline: this.handle, groupIndex: u31Of(n: index));
+        return BindGroupLayout.fromDevice(raw: raw, block: this.hold.raw());
+    }
+
+    unsafe ~ComputePipeline() { if (this.handle != null) { computePipelineRelease(computePipeline: this.handle); } }
+}
+
 // ---- render pipelines made asynchronously (GPU-4 part 3, step 4; AGENTS.gpu.md item 12, decisions 2 and 3) ----------
 
 // The jobs a compile pool's channel holds; any more wait in the device's overflow, which a worker takes from before it
@@ -3689,7 +3832,7 @@ type resource RenderPassDescriptor {
 
 // ---- recording -------------------------------------------------------------------------------------------------------
 
-type resource CommandEncoder implements Copyable<This>(bare: give) {
+type resource CommandEncoder {
     UnsafePtr handle;
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
     UnsafePtr device = null;              // its device, held, which a refusal inside its passes rides; none when adopted
@@ -3704,14 +3847,28 @@ type resource CommandEncoder implements Copyable<This>(bare: give) {
         this.device = device;
         if (device != null) { deviceAddRef(device: device); }
     }
-    public unsafe ctor copy(ref CommandEncoder source) {
-        this.handle = source.handle;
-        commandEncoderAddRef(commandEncoder: this.handle);
-        this.hold = copy source.hold;
-        this.device = source.device;
-        if (this.device != null) { deviceAddRef(device: this.device); }
-    }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
+
+    // A compute pass as `descriptor` describes it (WebGPU's `beginComputePass`; GPU-5, question 3). The pass takes the
+    // encoder, and its `end()` hands the encoder back, so nothing is recorded on the encoder while the pass is open, and
+    // it cannot be finished with the pass open: either does not compile.
+    public unsafe give fn ComputePass beginComputePass(ComputePassDescriptor descriptor) {
+        WGPUComputePassDescriptor d = WGPUComputePassDescriptor.zero();
+        d.label = labelOf(text: descriptor.labelled);
+        UnsafePtr raw = commandEncoderBeginComputePass(commandEncoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
+        return ComputePass.begun(raw: raw, encoder: give this, label: copy descriptor.labelled);
+    }
+
+    // Copy `size` bytes of `source` from `sourceOffset` into `destination` at `destinationOffset` (WebGPU's
+    // `copyBufferToBuffer`; GPU-5, question 1). What WebGPU refuses is a validation error at `finish()`: an offset or a
+    // size not a multiple of 4, a range past either buffer, a buffer copied into itself, a source without `CopySrc` or a
+    // destination without `CopyDst`. An offset or a size past 2^53 - 1 is clamped, where a browser would throw (decision 9).
+    public unsafe fn void copyBufferToBuffer(const ref Buffer source, uint64 sourceOffset, const ref Buffer destination,
+                                             uint64 destinationOffset, uint64 size) {
+        commandEncoderCopyBufferToBuffer(commandEncoder: this.handle, source: source.raw(), sourceOffset: inRange(v: sourceOffset),
+                                         destination: destination.raw(), destinationOffset: inRange(v: destinationOffset),
+                                         size: inRange(v: size));
+    }
 
     // A render pass as `descriptor` describes it (WebGPU's `beginRenderPass`; AGENTS.gpu.md item 12, decisions 5, 13 and
     // 14). `end()` it before `finish()`. What WebGPU refuses of it is reported at `finish()`, where WebGPU reports it.
@@ -4006,6 +4163,77 @@ type resource RenderPass implements Copyable<This>(bare: give) {
     unsafe ~RenderPass() {
         if (this.handle != null) { renderPassEncoderRelease(renderPassEncoder: this.handle); }
         if (this.device != null) { deviceRelease(device: this.device); }
+    }
+}
+
+// WebGPU's `GPUComputePassDescriptor`: a label, which Dawn's words name the pass by. Timestamps come with GPU-6.
+type resource ComputePassDescriptor {
+    string labelled = "";
+
+    friend CommandEncoder::beginComputePass[...];
+
+    public ctor make() { }
+    public fn void label(string text) { this.labelled = give text; }
+}
+
+// The backend's compute pass, released when this is dropped: apart from `ComputePass`, which has no destructor, so its
+// `end()` can hand on its encoder.
+type resource ComputePassHandle {
+    UnsafePtr handle;
+
+    public unsafe ctor make(UnsafePtr raw) { this.handle = raw; }
+    public unsafe const fn UnsafePtr raw() { return this.handle; }
+    unsafe ~ComputePassHandle() { if (this.handle != null) { computePassEncoderRelease(computePassEncoder: this.handle); } }
+}
+
+// A compute pass (WebGPU's `GPUComputePassEncoder`; GPU-5). It holds its encoder until `end()` hands it back
+// (question 3), so a pass and its encoder are never recorded on at once. What WebGPU refuses of it is reported at the
+// encoder's `finish()`. A pass dropped unended takes its encoder with it, and nothing is recorded.
+type resource ComputePass {
+    CommandEncoder encoder;
+    ComputePassHandle pass;   // declared after the encoder, so the pass is released first
+    string labelled;
+
+    friend CommandEncoder::beginComputePass[begun];
+
+    unsafe ctor begun(UnsafePtr raw, CommandEncoder encoder, string label) {
+        this.encoder = give encoder;
+        this.pass = ComputePassHandle.make(raw: raw);
+        this.labelled = give label;
+    }
+    public unsafe const fn UnsafePtr raw() { return this.pass.raw(); }
+
+    // Dispatch with `pipeline` from here on (WebGPU's `setPipeline`).
+    public unsafe fn void setPipeline(const ref ComputePipeline pipeline) {
+        computePassEncoderSetPipeline(computePassEncoder: this.pass.raw(), pipeline: pipeline.raw());
+    }
+
+    // The bind group at `index` (WebGPU's `setBindGroup`), and with `offsets` for its dynamic buffers, in binding order,
+    // as `setBindGroupWithOffsets`. An index at 2^31 or above is clamped (decision 9).
+    public unsafe fn void setBindGroup(uint32 index, const ref BindGroup group) {
+        computePassEncoderSetBindGroup(computePassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
+                                       dynamicOffsetCount: 0, dynamicOffsets: null);
+    }
+    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
+        computePassEncoderSetBindGroup(computePassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
+                                       dynamicOffsetCount: cast<usize>(offsets.length()),
+                                       dynamicOffsets: cast<UnsafePtr>(offsets.dataPtr()));
+    }
+
+    // Run the pipeline over `workgroupCountX` x `workgroupCountY` x `workgroupCountZ` workgroups (WebGPU's
+    // `dispatchWorkgroups`). A count past the device's maxComputeWorkgroupsPerDimension is a validation error at
+    // `finish()`; one at 2^31 or above is clamped, where emdawnwebgpu would hand a browser a negative number, so WebGPU
+    // refuses it as it refuses the count given (decision 9).
+    public unsafe fn void dispatchWorkgroups(uint32 workgroupCountX, uint32 workgroupCountY, uint32 workgroupCountZ) {
+        computePassEncoderDispatchWorkgroups(computePassEncoder: this.pass.raw(), workgroupCountX: u31Of(n: workgroupCountX),
+                                             workgroupCountY: u31Of(n: workgroupCountY),
+                                             workgroupCountZ: u31Of(n: workgroupCountZ));
+    }
+
+    // The pass is over: its encoder is handed back, to record on and finish.
+    public unsafe give fn CommandEncoder end() {
+        computePassEncoderEnd(computePassEncoder: this.pass.raw());
+        return give this.encoder;
     }
 }
 

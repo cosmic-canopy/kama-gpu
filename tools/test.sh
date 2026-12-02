@@ -234,6 +234,23 @@ else
     cat tests/out/xfail.log; echo "FAIL refused, but not as a use after move"; failed=1
 fi
 
+step "xfail: a pass holds its encoder"
+# AGENTS.gpu.md item 19, decision 3: each use of an encoder a pass holds is refused as a use after a move, on its own
+# line, and a copy of a pass or an encoder as a type with no `copy`
+xf=tests/xfail/pass_holds_encoder
+"$KAMA" pkg install "$xf/kama.json" > /dev/null
+if "$KAMA" check "$xf/kama.json" > "tests/out/xfail-pass.log" 2>&1; then
+    echo "FAIL a misuse of a pass and its encoder compiled"; failed=1
+else
+    moved=$(grep "after it was moved" tests/out/xfail-pass.log | grep -o "main.kama:[0-9]*" | sort -u | wc -l | tr -d ' ' || true)
+    copies=$( (grep -c "has no \`copy\` method" tests/out/xfail-pass.log || true) | tr -d ' ')
+    if [ "$moved" = 3 ] && [ "$copies" = 2 ]; then
+        echo "ok   a pass holds its encoder: $moved uses of it while a pass is open refused as moved, and $copies copies refused"
+    else
+        cat tests/out/xfail-pass.log; echo "FAIL want 3 uses after a move and 2 copies refused, got $moved and $copies"; failed=1
+    fi
+fi
+
 step "xfail: one flag set where another is wanted, and an empty set"
 xf=tests/xfail/usage_mixed
 "$KAMA" pkg install "$xf/kama.json" > /dev/null

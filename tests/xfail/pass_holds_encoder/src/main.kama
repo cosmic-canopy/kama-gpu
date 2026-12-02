@@ -1,0 +1,47 @@
+// Must not compile: a compute pass holds its encoder (AGENTS.gpu.md item 19, decision 3), so the encoder is neither
+// recorded on nor finished while the pass is open, and no pass or encoder is copied to get round it. Each misuse below
+// is refused: three as a use of the encoder after it was moved, two as a type with no `copy`.
+import {
+    gpu::Device, gpu::CommandEncoder, gpu::CommandBuffer, gpu::Buffer, gpu::ComputePass, gpu::ComputePassDescriptor,
+};
+
+// a copy recorded on the encoder while its pass is open
+unsafe fn void copyBeside(ref Device device, const ref Buffer a, const ref Buffer b) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    ComputePass pass = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    encoder.copyBufferToBuffer(source: a, sourceOffset: 0, destination: b, destinationOffset: 0, size: 4);
+    encoder = give pass.end();
+    CommandBuffer done = give encoder.finish();
+}
+
+// the encoder finished with its pass open
+unsafe fn void finishedOpen(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    ComputePass pass = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    CommandBuffer done = give encoder.finish();
+}
+
+// two passes open on one encoder
+unsafe fn void twoOpen(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    ComputePass first = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    ComputePass second = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    encoder = give second.end();
+    CommandBuffer done = give encoder.finish();
+}
+
+// a pass copied, so that one copy could be recorded on beside the other
+unsafe fn void passCopied(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    ComputePass pass = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+    ComputePass other = copy pass;
+    encoder = give pass.end();
+}
+
+// an encoder copied, so that one copy could be recorded on beside a pass holding the other
+unsafe fn void encoderCopied(ref Device device) {
+    CommandEncoder encoder = device.createCommandEncoder();
+    CommandEncoder other = copy encoder;
+}
+
+fn uint8 main() { return 0; }

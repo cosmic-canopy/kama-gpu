@@ -25,10 +25,13 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
 
 - **One `type resource` per WebGPU handle,** released in its destructor. Nothing is released by hand, and the safe API
   has no raw destroy.
-- **A copy is webgpu.h's `AddRef`.** Every handle type is `Copyable(bare: give)`; the copies share the handle, and the
-  last one dropped releases it.
+- **A copy is webgpu.h's `AddRef`.** Every handle type but an encoder and a compute pass is `Copyable(bare: give)`; the
+  copies share the handle, and the last one dropped releases it.
 - **The once-in-order steps are moves:** `encoder.finish()`, `pass.end()`, `queue.submit(commands:)` and
   `frame.present()` consume what they are called on, so an encoder used after `finish()` does not compile.
+- **A compute pass holds its encoder** (AGENTS.gpu.md item 19, decision 3): `beginComputePass` takes the encoder and the
+  pass's `end()` hands it back, so recording on the encoder while the pass is open, or finishing it with the pass
+  open, does not compile. Neither is copyable, so no copy can be recorded on beside it.
 - **What is asynchronous is polled,** never a callback into kama. An adapter request, a device request and a buffer
   map are slots in the C seam (`csrc/gpuseam.c`), filled by webgpu.h's callbacks (`AllowSpontaneous`) and published
   with a release-store. Each `poll()` is a `const fn` that reads with an acquire-load, so a borrowed handle can be
@@ -46,7 +49,8 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
   lands in the same scope and order on both legs; the seam swaps the package's words for the backend's. A size or
   offset past 2^53 - 1 is clamped to 2^53 - 256, which no device reaches, so the device refuses it as it refuses any
   size past its limits.
-- **Every handle has `unsafe` `adopt(raw:)` and `raw()`,** so code can bind more of webgpu.h with its own externs.
+- **Every handle has `unsafe` `adopt(raw:)` and `raw()`,** so code can bind more of webgpu.h with its own externs. A
+  compute pass has `raw()` alone: it is made only from its encoder, which it holds.
 - **The numbers are generated, never written by hand.** `tools/wgpugen` writes `src/native/webgpu.gen.kama` and
   `src/formats.gen.kama` from both legs' headers, and `tools/check-bindings.sh` regenerates and compares both and holds
   every enum and flag constant to each leg's header with a `_Static_assert`. A declaration only one leg has is gated
@@ -469,7 +473,31 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
 
   `getBindGroupLayout` past `maxBindGroups` is one too, naming the pipeline on the web.
 
-## Command encoding, render passes and the queue
+## Compute pipelines
+
+- **`device.createComputePipeline(descriptor:) -> ComputePipeline`,** handed back at once, its error reported as every
+  error is, to the device's channel or a scope (WebGPU's `createComputePipeline`; AGENTS.gpu.md item 19). Its
+  description is WebGPU's `GPUComputePipelineDescriptor`, as kama types (item 12, decision 1):
+  - `ComputePipelineDescriptor.make(layout:, compute:)` takes the two parts WebGPU requires: `layout`, a `Layout`
+    (`Auto`, read from the shader, or `Explicit(layout:)`), and `compute`; then `label(text:)`;
+  - `ComputeState.make(module:, entryPoint:)`, with `constant(name:, value:)` for a WGSL `override`.
+- **`pipeline.getBindGroupLayout(index:) -> BindGroupLayout`:** group `index`'s layout, read from the shader of a
+  pipeline made with `Layout::Auto`. Past the pipeline's groups but within maxBindGroups it is an empty layout, with no
+  error, on every leg; past maxBindGroups it is a validation error. An index at 2^31 or above is clamped, where
+  emdawnwebgpu would hand a browser a negative number.
+- `ComputePipeline` is a copy-is-`AddRef` resource with `adopt` and `raw`.
+- **A pipeline constant that is not a finite number is refused in the package's words,** where a browser throws
+  (decision 9). The pipeline handed back is made with no constant, naming an entry point no WGSL can declare, under a
+  quiet section, so it is invalid, and a dispatch with it is an error of its own.
+- What WebGPU refuses is a validation error: a module that did not compile, an entry point the module lacks, a layout
+  that does not match the shader, a constant the shader does not declare.
+- **Workgroup memory natively** (item 19, decision 4): WGSL gives a `var<workgroup>` a zero first value, and every
+  browser zeroes it. wgpu-native v29.0.1.1 makes every compute pipeline with wgpu's zeroing off, so natively a
+  workgroup variable starts with what the GPU's shared memory last held: on Vulkan, measured, the previous dispatch's
+  words; Direct3D 12 with FXC refuses a shader that reads one before writing it. A shader that runs alike on both legs
+  writes its workgroup memory before it reads it, as every native GPU API requires.
+
+## Command encoding, passes and the queue
 
 - **`encoder.beginRenderPass(descriptor:) -> RenderPass`,** from WebGPU's `GPURenderPassDescriptor` (decisions 5 and
   13). `pass.end()` consumes the pass.
@@ -519,6 +547,32 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     holds its encoder's device and its label for this, and an adopted pass refuses unreported.
 - **`encoder.copyTextureToBuffer(texture:, buffer:, width:, height:, bytesPerRow:)`:** a region of the texture's first
   level, `bytesPerRow` a multiple of 256.
+- **`encoder.copyBufferToBuffer(source:, sourceOffset:, destination:, destinationOffset:, size:)`,** WebGPU's
+  `copyBufferToBuffer` (item 19, decision 1): `size` bytes of `source` from `sourceOffset` into `destination` at
+  `destinationOffset`. It is how a storage buffer is read back, since WebGPU lets `MapRead` join `CopyDst` alone. A copy
+  of 0 bytes is taken. What WebGPU refuses is a validation error at `finish()`: an offset or a size not a multiple of 4,
+  a range past either buffer, a buffer copied into itself, a source without `CopySrc` or a destination without
+  `CopyDst`. An offset or a size past 2^53 - 1 is clamped, where a browser would throw.
+- **`encoder.beginComputePass(descriptor:) -> ComputePass`,** WebGPU's `beginComputePass` (item 19, decision 3), takes
+  the encoder; the pass holds it until `pass.end()` hands it back:
+  ```
+  ComputePass scatter = give encoder.beginComputePass(descriptor: ComputePassDescriptor.make());
+  scatter.setPipeline(pipeline: place);
+  scatter.setBindGroup(index: 0, group: records);
+  scatter.dispatchWorkgroups(workgroupCountX: groups, workgroupCountY: 1, workgroupCountZ: 1);
+  CommandEncoder next = give scatter.end();
+  ```
+  - `ComputePassDescriptor.make()`, with `label(text:)`. Timestamps come with GPU-6.
+  - A pass dropped unended takes its encoder with it; nothing is recorded, and nothing reported.
+- **The compute pass's commands,** each WebGPU's, its errors reported at `encoder.finish()`:
+  - `setPipeline(pipeline:)`;
+  - `setBindGroup(index:, group:)`, and `setBindGroupWithOffsets(index:, group:, offsets:)` for its dynamic buffers'
+    offsets, a `ConstView<uint32>` in binding order;
+  - `dispatchWorkgroups(workgroupCountX:, workgroupCountY:, workgroupCountZ:)`. A dispatch of 0 workgroups runs none and
+    is taken; a count past the device's maxComputeWorkgroupsPerDimension is a validation error.
+
+  A count or an index at 2^31 or above is clamped to 2^31 - 1, where emdawnwebgpu would hand a browser a negative
+  number, so WebGPU refuses it as it refuses the number given.
 - **`encoder.finish() -> CommandBuffer`,** which consumes the encoder. An error the recording made is reported here,
   to the device's channel or the innermost scope that catches it (natively inside the call, measured).
 - **`queue.submit(commands:)`,** which consumes the command buffer. Natively a command buffer whose `finish` reported
@@ -637,7 +691,10 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
 - `tools/check-facts.sh`: what wgpu-native does that the seam is built on, 40 facts, natively, its asynchronous
   pipeline call's abort and its taking a colour target the fragment stage never writes among them;
 - `kama check` on the package and its tests;
-- `tests/`, one program run as a `std::app` `App`, a step a tick: 346 cases natively with a display, debug and release.
+- `tests/`, one program run as a `std::app` `App`, a step a tick: 378 cases natively with a display, debug and release.
+  Among them the compute cases (`tests/src/compute.kama`): `@kama/graphics`' scatter first, records written at the
+  slots a second buffer names, one thread a word, read back through `copyBufferToBuffer` with every other slot's words
+  kept, its layout given and read from the shader.
   Natively a tick takes no time, so a case that waits for the GPU's own threads waits by the clock. Natively one tick
   writes a buffer every frame for 10,000 frames, each frame's work submitted and waited on, held to wgpu-native's
   registry keeping no command buffer more and the process growing less than 64 MB (`tests/src/kept.kama`); the gate
@@ -660,9 +717,11 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   error" is also what a frame with nothing drawn gives, so the pixels are what is held. The program fails a run that
   never read its frame back, and the gate fails a run whose output lacks the read back's line. Its source holds no
   `raw()`, `adopt`, `extern fn` or webgpu.h name, so nothing in it is released by hand;
-- the xfails: an encoder used after `finish()`, which must be refused for the move; and one flag set where another is
-  wanted, held to its four refusals;
-- the web leg, headless, on the page's canvases: `tests/` (315 cases in Edge, 319 in Firefox and Chrome for Testing), `examples/clear` (60 frames on `#canvas`) and
+- the xfails: an encoder used after `finish()`, which must be refused for the move; each use of an encoder a pass
+  holds (a copy beside an open compute pass, `finish` with one open, two open) refused as a use after a move, and a
+  pass or an encoder copied refused as a type with no `copy`; and one flag set where another is wanted, held to its
+  four refusals;
+- the web leg, headless, on the page's canvases: `tests/` (347 cases in Edge, 351 in Firefox and Chrome for Testing), `examples/clear` (60 frames on `#canvas`) and
   `examples/triangle` (60 frames on `#canvas`, the last read back) under `kama run --target WASM --headless` in Edge,
   Chrome as installed and the pinned Firefox 160, each with the printErrors check and the read back's line. Firefox's run holds each of its differences, so the day one goes, its run fails:
   `maxImmediateSize` to 0 (`--no-immediates`); a WGSL warning to no message (`--no-shader-warnings`); a buffer of

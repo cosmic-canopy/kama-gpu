@@ -33,7 +33,7 @@ import {
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
     addDeviceRef, addSurfaceRef, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
-    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, sameInfo,
+    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, sameInfo,
 };
 
 comptime uint32 SIDE = 64;
@@ -596,7 +596,7 @@ type resource Check implements App {
     Optional<Queue> queue = Optional::None;
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> read = Optional::None;
-    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 done
+    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 done
     Optional<SurfaceRun> surfaces = Optional::None;
     Optional<ErrorRun> errorRun = Optional::None;
     Optional<ShaderRun> shaderRun = Optional::None;
@@ -607,6 +607,7 @@ type resource Check implements App {
     Optional<LostRun> lostRun = Optional::None;
     Optional<UploadRun> uploadRun = Optional::None;
     Optional<KeptRun> keptRun = Optional::None;
+    Optional<ComputeRun> computeRun = Optional::None;
     Instant began = monotonicNow();
     int32 runs = 0;
     int32 failures = 0;
@@ -679,7 +680,8 @@ type resource Check implements App {
         if (this.stage == 10) { this.lostStep(); }
         if (this.stage == 11) { this.uploadStep(); }
         if (this.stage == 12) { this.keptStep(); }
-        if (this.stage == 13) { return this.finish(); }
+        if (this.stage == 13) { this.computeStep(); }
+        if (this.stage == 14) { return this.finish(); }
         return 1;
     }
 
@@ -838,6 +840,23 @@ type resource Check implements App {
         pending.verdicts().clear();
         this.keptRun = Optional::Some(value: give pending);
         if (done) { this.keptRun = Optional::None; this.stage = 13; }
+    }
+
+    // GPU-5's compute cases (tests/src/compute.kama), a step this tick, their verdicts reported here.
+    unsafe fn void computeStep() {
+        Optional<ComputeRun> taken = replace(place: this.computeRun, with: Optional::None);
+        ComputeRun pending = match (give taken) { case Some(value: r): give r; case None: ComputeRun.make(adapterOptional: adapterOptional()); };
+        bool done = pending.step();
+        isize i = 0;
+        while (i < pending.verdicts().count()) {
+            string name = pending.verdicts().nameAt(at: i);
+            string why = pending.verdicts().whyAt(at: i);
+            this.verdict(name: name, why: why);
+            i = i + 1;
+        }
+        pending.verdicts().clear();
+        this.computeRun = Optional::Some(value: give pending);
+        if (done) { this.computeRun = Optional::None; this.stage = 14; }
     }
 
     unsafe fn void awaitAdapter() {

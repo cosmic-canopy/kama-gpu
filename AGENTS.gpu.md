@@ -1850,6 +1850,43 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     pass moved to that shape, `@kama/graphics` ported; (3) the asynchronous compute pipeline, in decision 2's types;
     (4) storage textures written and read by compute, and decision 4's fact.
 
+    **Part 1 built on 2026-12-02** (kama 0.9.1033):
+    - `ComputeState`, `ComputePipelineDescriptor`, `device.createComputePipeline(descriptor:)` and `ComputePipeline`
+      (copy-is-`AddRef`, `getBindGroupLayout`); `ComputePassDescriptor` and `ComputePass`, begun by
+      `encoder.beginComputePass(descriptor:)`, which takes the encoder; `setPipeline`, `setBindGroup`,
+      `setBindGroupWithOffsets`, `dispatchWorkgroups` and `end()`, which hands the encoder back;
+      `encoder.copyBufferToBuffer(...)`. `CommandEncoder` is no longer copyable. A pass's backend handle is released by a
+      field of its own (`ComputePassHandle`), since kama refuses `give this.encoder` in a type with a destructor.
+    - **Refused in the package's words:** a pipeline constant that is not a finite number. The substitute names an
+      entry point no WGSL can declare (`kama-gpu: a refused compute pipeline`), so it is invalid on both legs.
+      **Clamped:** a dispatch count, a group index and `getBindGroupLayout`'s index at 2^31 or above, and a copy's offsets
+      and size past 2^53 - 1. A compute pass needs no refusal of its own: nothing in it ends a native program, and every
+      number a browser would throw on is clamped to one WebGPU refuses.
+    - **The cases** (`tests/src/compute.kama`, 32 on every leg): the scatter, 7 records of 48 words into 100 slots, one
+      thread a word, read back exactly with every other slot's words kept, its layout given and read from the shader; a
+      constant setting an override, and a non-finite one refused, a dispatch with the refused pipeline an error of its
+      own; a copy landing where it should and nowhere else, one of 0 bytes taken, six refused (unaligned offset and
+      size, into itself, past the end, no `CopySrc`, 2^60 bytes); dispatches of 0, 3 and 3 x 2 x 4 workgroups, each
+      axis read back apart, and of 65,536 and 2^31 refused; an entry point a module lacks; `getBindGroupLayout` past
+      maxBindGroups and at 2^31; a pass dropped unended; a dynamic offset of 256; a group at index 2^31. A command
+      buffer whose `finish` WebGPU refuses is dropped unsubmitted, as the render pass cases do: a browser reports its
+      submit as a second error, where natively the package never submits it.
+    - **The xfail** `tests/xfail/pass_holds_encoder`: a copy beside an open compute pass, `finish` with one open, two
+      open, a pass copied and an encoder copied, each refused by kama.
+    - **Red first** on stubs (`copyBufferToBuffer` and `dispatchWorkgroups` doing nothing): every case that reads back
+      or awaits the copy's and the dispatch's errors failed. Green: 378 natively, debug, release and without DXC; 347 in
+      Edge, 351 in Firefox and Chrome for Testing, debug and release.
+    - **COVERAGE.md 106 of 206:** eleven calls more, and `wgpuCommandEncoderAddRef` no longer called, since no encoder
+      is copied (decision 3). Part 2 makes `wgpuRenderPassEncoderAddRef` uncalled for the same reason; neither is
+      needed while an encoder and a pass are held, never shared.
+    - **Mutations: 18 of 18 caught** (kyoten's `.scratch/s55/gpu5/mutate.py`, `webmutate.py`), 14 natively and 4 in Edge:
+      offsets crossed, a size of 4, each axis's count of 1, the group at index 1, the offsets dropped, the constants
+      dropped, the layout always auto, the refusal dropped, the substitute valid, `end` never called, the pipeline
+      never set, the next group's layout handed back; and in Edge each of the four clamps dropped, three ending a
+      debug program at emscripten's assert and the copy's at the browser's `TypeError`. Four were first not caught (the
+      y and z counts, the offsets, the substitute), and the 3 x 2 x 4 dispatch, the offset case and the refused
+      pipeline's dispatch were added for them.
+
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it
   before writing code. A departure the production bar needs is made here and recorded above with its reason.
