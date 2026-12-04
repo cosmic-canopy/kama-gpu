@@ -21,4 +21,9 @@ int64_t gputests_command_buffers_kept(void *instance);
 // footprint): what a leak grows. -1 on the web.
 int64_t gputests_private_bytes(void);
 
+// Natively, the adapters `instance` offers on wgpu-native's OpenGL backend (wgpuInstanceEnumerateAdapters): none
+// unless its OpenGL backend started, which loads the vendor's OpenGL driver, and some vendors' drivers fail-fast in
+// their own unload at the process's exit. -1 on the web. (opengl32.dll itself says nothing: wgpu_native.dll imports it.)
+int32_t gputests_opengl_adapters(void *instance);
+
 #endif

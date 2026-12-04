@@ -34,7 +34,7 @@ import {
     std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
     std::concurrent::Undelivered, std::concurrent::cpuCount, std::time::sleep, std::time::Duration,
     std::encoding::utf8::decode, std::encoding::utf8::Utf8Error, std::num::float32Max,
-    gpu::native::createInstance, gpu::native::instanceAddRef, gpu::native::instanceRelease,
+    gpu::native::createInstance, gpu::native::createPackageInstance, gpu::native::instanceAddRef, gpu::native::instanceRelease,
     gpu::native::adapterAddRef, gpu::native::adapterRelease, gpu::native::adapterGetLimits,
     gpu::native::deviceAddRef, gpu::native::deviceRelease, gpu::native::deviceGetQueue, gpu::native::deviceGetLimits,
     gpu::native::deviceCreateBuffer, gpu::native::deviceCreateTexture, gpu::native::deviceCreateCommandEncoder,
@@ -840,7 +840,7 @@ type resource Instance implements Copyable<This>(bare: give) {
     UnsafePtr handle;
 
     public unsafe ctor Result<Instance, GpuError> make() {
-        UnsafePtr h = createInstance(descriptor: null);
+        UnsafePtr h = createPackageInstance();
         if (h == null) { return Result::Err(error: GpuError::NoInstance); }
         return Result::Ok(value: Instance.adopt(raw: h));
     }

@@ -32,7 +32,7 @@ import {
     gpu::Surface, gpu::SurfaceTexture, gpu::SurfaceError, gpu::SurfaceCapabilities, gpu::SurfaceConfig,
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
-    addDeviceRef, addSurfaceRef, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
+    addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
     ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, sameInfo,
 };
 
@@ -1359,6 +1359,15 @@ type resource Check implements App {
             }
             case None: { }
         };
+        // Natively the instance asks wgpu-native for its primary backends (Vulkan, Direct3D 12, Metal), so its OpenGL
+        // backend never starts and offers no adapter: starting it loads the vendor's OpenGL driver, and some vendors'
+        // drivers fail-fast in their own unload at the process's exit (AGENTS.gpu.md item 20).
+        UnsafePtr raw = match (this.instance) { case Some(value: i): i.raw(); case None: null; };
+        int32 gl = openGlAdapters(instance: raw);
+        if (gl >= 0) {
+            this.verdict(name: "natively the instance offers no adapter on wgpu-native's OpenGL backend: it asks for the primary backends",
+                         why: gl == 0 ? "" : "${gl} OpenGL adapters offered");
+        }
         this.read = Optional::None;
         this.readback = Optional::None;
         this.queue = Optional::None;

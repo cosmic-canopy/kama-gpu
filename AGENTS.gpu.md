@@ -1921,6 +1921,33 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **Mutations: 2 of 2 caught** natively (kyoten's `.scratch/s55/gpu5/mutate2.py`): `end()` handing the encoder back
       without ending the pass (53 cases failed), and the pass's handle holding no device, so a refusal inside it went
       unreported (4). The xfail's step itself was shown to fail with the encoder copyable again, in part 1.
+20. **Built on 2026-12-04: natively, the instance asks for the primary backends** (kama 0.9.1051), found by kyoten's
+    sixtieth session and fixed at its owner's word ("yes please install the debugger and fix the crash").
+    - **The fault:** a kyoten program drawing with no window ended with Windows' fail-fast, `0xC0000409`, at its exit
+      in about a quarter of runs when six ran at once, each after its work was done; alone, never. Caught in gdb: the
+      fault is inside `atio6axx.dll`, AMD's OpenGL driver, during `LdrShutdownProcess`, the driver's own unload. The
+      driver was there because `Instance.make()` passed wgpu-native no descriptor, so every backend started: its
+      OpenGL backend's "wgpu-hal WGL Instance Thread" chose a pixel format (`wgpu_hal::gles::wgl::setup_pixel_format`),
+      which loads the vendor's OpenGL driver though nothing draws with it. (`opengl32.dll` itself is in every process
+      on wgpu-native, which imports it.)
+    - **Decided by the production rule, for the owner to object to:** the native instance asks for
+      `WGPUInstanceBackend_Primary`, Vulkan, Direct3D 12 and Metal, through `WGPUInstanceExtras`
+      (`gpuseam_create_instance`, `csrc/gpuseam.c`), its flags wgpu-types v29.0.1's release default,
+      `VALIDATION_INDIRECT_CALL`, and every other field zero, which wgpu-native v29.0.1.1 maps to the defaults a null
+      descriptor gets (`src/conv.rs`'s `map_instance_descriptor`: an undefined DX12 compiler and presentation system
+      are `Default::default()`), so DXC is found as before. The peers, read at source: Firefox's WebGPU asks wgpu for
+      Direct3D 12 alone on Windows and `PRIMARY` elsewhere (`gfx/wgpu_bindings/src/server.rs`, `wgpu_server_new`);
+      Bevy asks for every backend (`46a01dcb`, `bevy_render/src/settings.rs`), as this package did. Firefox's narrower
+      Windows set was not taken, since Vulkan adapters on Windows are this package's too. A program that wants OpenGL
+      natively, a machine with neither Vulkan nor Direct3D 12, asks for it when one does: an option the safe API does
+      not have yet.
+    - **The case** (`tests/src/main.kama`, after every other GPU case): natively the instance offers no adapter on
+      wgpu-native's OpenGL backend (`gputests_opengl_adapters`, `wgpuInstanceEnumerateAdapters`), red before the fix
+      with AMD's adapter offered. 386 natively.
+    - **The fix's proof, in kyoten:** the six-at-once run, 72 of 72 ending with 0 against the fixed seam, where the
+      unfixed one crashed in about a quarter, its frame byte for byte the same. The red run of the case is its
+      backends' mutation; the flags are unobservable here, since the safe API draws no indirect call, and are kept
+      only so nothing else of the default changes.
 
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it

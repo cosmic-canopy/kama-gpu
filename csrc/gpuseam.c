@@ -1867,3 +1867,25 @@ int32_t gpuseam_compile_enqueue(gpuseam_state *s, gpuseam_pipeline_job *job, int
 void gpuseam_compile_received(gpuseam_state *s) { (void)s; }
 gpuseam_pipeline_job *gpuseam_compile_overflow_take(gpuseam_state *s) { (void)s; return NULL; }
 #endif
+
+// The instance (AGENTS.gpu.md item 20): natively wgpu-native's primary backends, Vulkan, Direct3D 12 and Metal, as
+// Firefox's WebGPU asks outside Windows, and nothing else of a null descriptor changed (wgpu-types v29.0.1's defaults:
+// the compiler and presentation system left to their defaults, its flags a release build's VALIDATION_INDIRECT_CALL).
+// Its OpenGL backend, wgpu's second tier, never starts, so no OpenGL driver is loaded: AMD's fail-fasts in its own
+// unload at the process's exit when the GPU is busy (kyoten's sixtieth session, caught in gdb in atio6axx.dll under
+// LdrShutdownProcess). On the web the browser's instance, as before.
+WGPUInstance gpuseam_create_instance(void) {
+#if defined(__EMSCRIPTEN__)
+    return wgpuCreateInstance(NULL);
+#else
+    WGPUInstanceExtras extras;
+    memset(&extras, 0, sizeof extras);
+    extras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
+    extras.backends = WGPUInstanceBackend_Primary;
+    extras.flags = WGPUInstanceFlag_ValidationIndirectCall;
+    WGPUInstanceDescriptor desc;
+    memset(&desc, 0, sizeof desc);
+    desc.nextInChain = &extras.chain;
+    return wgpuCreateInstance(&desc);
+#endif
+}

@@ -329,4 +329,8 @@ void gpuseam_compile_worker_ended(void);
 void gpuseam_compile_pause(int32_t paused);
 int32_t gpuseam_compile_paused(void);
 
+// The package's instance: natively wgpu-native's primary backends, so its OpenGL backend never starts; on the web the
+// browser's (gpuseam.c).
+WGPUInstance gpuseam_create_instance(void);
+
 #endif

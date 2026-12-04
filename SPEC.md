@@ -60,7 +60,10 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
 
 ## Instances, adapters and devices
 
-- **`Instance.make() -> Result<Instance, GpuError>`,** `NoInstance` when WebGPU gives none.
+- **`Instance.make() -> Result<Instance, GpuError>`,** `NoInstance` when WebGPU gives none. Natively it asks wgpu-native
+  for its primary backends, Vulkan, Direct3D 12 and Metal, as Firefox's WebGPU does outside Windows, and nothing else of
+  wgpu-native's defaults changes (AGENTS.gpu.md item 20): its OpenGL backend, wgpu's second tier, never starts, so no
+  adapter is offered on it and no vendor OpenGL driver is loaded. On the web the browser's instance.
 - **`instance.requestAdapter(options:) -> AdapterRequest`,** from `AdapterOptions.make(power:)` or
   `AdapterOptions.withSurface(surface:, power:)`, which holds a reference on the surface while it lives
   (`PowerPreference`: `Default`, `LowPower`, `HighPerformance`).
