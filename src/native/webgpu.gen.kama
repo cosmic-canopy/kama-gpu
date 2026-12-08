@@ -4,7 +4,7 @@
 // From three headers, each by the sha256 of its text with LF line endings:
 //   wgpu-native's webgpu.h          a483031c3fed05ea5dd1c74082a71676c46c5b2b820ccca10da515c033efc997
 //   wgpu-native's wgpu.h            7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284
-//   emdawnwebgpu's webgpu.h         40e7ecd9647dc922e69d17d888d7038fbd5eb10277621eb414c8ffc278e353be
+//   emdawnwebgpu's webgpu.h         84523a6069f16faef986f5264b0e5d5543b98df4b65a6795787d8e6c09075177
 // A declaration only one leg has is gated to that leg; tools/check-bindings.sh regenerates this file and compares.
 
 export {
@@ -78,6 +78,7 @@ export {
     WGPUNativeTextureFormat,
     WGPUNativeAddressMode,
     WGPUSamplerBorderColor,
+    WGPUSubgroupMatrixComponentType,
     WGPUBufferUsage,
     WGPUColorWriteMask,
     WGPUMapMode,
@@ -211,6 +212,8 @@ export {
     WGPUSamplerDescriptorExtras,
     WGPUDawnCompilationMessageUtf16,
     WGPUEmscriptenSurfaceSourceCanvasHTMLSelector,
+    WGPUSubgroupMatrixConfig,
+    WGPUAdapterPropertiesSubgroupMatrixConfigs,
     createInstance,
     getInstanceFeatures,
     getInstanceLimits,
@@ -437,6 +440,7 @@ export {
     deviceStopGraphicsDebuggerCapture,
     commandEncoderClearTexture,
     deviceCreateShaderModuleTrusted,
+    adapterPropertiesSubgroupMatrixConfigsFreeMembers,
 };
 
 extern "<webgpu/webgpu.h>";
@@ -645,8 +649,12 @@ type value WGPUFeatureName {
     public comptime int32 PrimitiveIndex = 0x00000015;
     public comptime int32 TextureComponentSwizzle = 0x00000016;
     public comptime int32 Force32 = 0x7FFFFFFF;
+    public comptime int32 SubgroupSizeControl = 0x00000017;   // emdawnwebgpu's header only
+    public comptime int32 TextureCompressionUnaligned = 0x00000018;   // emdawnwebgpu's header only
+    public comptime int32 AtomicVec2uMinMax = 0x00000019;   // emdawnwebgpu's header only
     public comptime int32 Unorm16TextureFormats = 0x0005000C;   // emdawnwebgpu's header only
     public comptime int32 MultiDrawIndirect = 0x00050031;   // emdawnwebgpu's header only
+    public comptime int32 ChromiumExperimentalSubgroupMatrix = 0x00050034;   // emdawnwebgpu's header only
 }
 
 type value WGPUFilterMode {
@@ -836,6 +844,7 @@ type value WGPUSType {
     public comptime int32 TextureBindingViewDimension = 0x00000010;
     public comptime int32 Force32 = 0x7FFFFFFF;
     public comptime int32 EmscriptenSurfaceSourceCanvasHTMLSelector = 0x00040000;   // emdawnwebgpu's header only
+    public comptime int32 AdapterPropertiesSubgroupMatrixConfigs = 0x0005003B;   // emdawnwebgpu's header only
     public comptime int32 DawnCompilationMessageUtf16 = 0x0005003F;   // emdawnwebgpu's header only
 }
 
@@ -1042,6 +1051,7 @@ type value WGPUVertexFormat {
     public comptime int32 Unorm10_10_10_2 = 0x00000028;
     public comptime int32 Unorm8x4BGRA = 0x00000029;
     public comptime int32 Force32 = 0x7FFFFFFF;
+    public comptime int32 Snorm10_10_10_2 = 0x0000002A;   // emdawnwebgpu's header only
 }
 
 type value WGPUVertexStepMode {
@@ -1070,6 +1080,10 @@ type value WGPUWGSLLanguageFeatureName {
     public comptime int32 TextureFormatsTier1 = 0x00000009;
     public comptime int32 LinearIndexing = 0x0000000A;
     public comptime int32 Force32 = 0x7FFFFFFF;
+    public comptime int32 ImmediateAddressSpace = 0x0000000B;   // emdawnwebgpu's header only
+    public comptime int32 BufferView = 0x0000000C;   // emdawnwebgpu's header only
+    public comptime int32 SwizzleAssignment = 0x0000000D;   // emdawnwebgpu's header only
+    public comptime int32 FragmentDepth = 0x0000000E;   // emdawnwebgpu's header only
 }
 
 type value WGPUNativeSType {   // wgpu-native's header only
@@ -1239,6 +1253,16 @@ type value WGPUSamplerBorderColor {   // wgpu-native's header only
     public comptime int32 OpaqueBlack = 0x00000002;
     public comptime int32 OpaqueWhite = 0x00000003;
     public comptime int32 Zero = 0x00000004;
+    public comptime int32 Force32 = 0x7FFFFFFF;
+}
+
+type value WGPUSubgroupMatrixComponentType {   // emdawnwebgpu's header only
+    public comptime int32 F32 = 0x00000001;
+    public comptime int32 F16 = 0x00000002;
+    public comptime int32 U32 = 0x00000003;
+    public comptime int32 I32 = 0x00000004;
+    public comptime int32 U8 = 0x00000005;
+    public comptime int32 I8 = 0x00000006;
     public comptime int32 Force32 = 0x7FFFFFFF;
 }
 
@@ -2321,6 +2345,24 @@ type extern value WGPURenderPipelineDescriptor {
     public WGPUStringView selector;
 }
 
+@compileFor(ARCH_WASM32) @generate(zero)
+@compileFor(ARCH_WASM32) type extern value WGPUSubgroupMatrixConfig {
+    public int32 componentType;
+    public int32 resultComponentType;
+    public uint32 M;
+    public uint32 N;
+    public uint32 K;
+    public uint32 minSubgroupSize;
+    public uint32 maxSubgroupSize;
+}
+
+@compileFor(ARCH_WASM32) @generate(zero)
+@compileFor(ARCH_WASM32) type extern value WGPUAdapterPropertiesSubgroupMatrixConfigs {
+    public WGPUChainedStruct chain;
+    public usize configCount;
+    public UnsafePtr configs;
+}
+
 // ---- functions: the extern and its exported pass-through -------------------------------------------------
 
 extern fn UnsafePtr wgpuCreateInstance(UnsafePtr descriptor);
@@ -2439,8 +2481,8 @@ extern fn void wgpuComputePassEncoderPushDebugGroup(UnsafePtr computePassEncoder
 unsafe fn void computePassEncoderPushDebugGroup(UnsafePtr computePassEncoder, WGPUStringView groupLabel) { wgpuComputePassEncoderPushDebugGroup(computePassEncoder: computePassEncoder, groupLabel: groupLabel); }
 extern fn void wgpuComputePassEncoderSetBindGroup(UnsafePtr computePassEncoder, uint32 groupIndex, UnsafePtr group, usize dynamicOffsetCount, UnsafePtr dynamicOffsets);
 unsafe fn void computePassEncoderSetBindGroup(UnsafePtr computePassEncoder, uint32 groupIndex, UnsafePtr group, usize dynamicOffsetCount, UnsafePtr dynamicOffsets) { wgpuComputePassEncoderSetBindGroup(computePassEncoder: computePassEncoder, groupIndex: groupIndex, group: group, dynamicOffsetCount: dynamicOffsetCount, dynamicOffsets: dynamicOffsets); }
-@compileFor(!ARCH_WASM32) extern fn void wgpuComputePassEncoderSetImmediates(UnsafePtr computePassEncoder, uint32 offset, UnsafePtr data, usize size);
-@compileFor(!ARCH_WASM32) unsafe fn void computePassEncoderSetImmediates(UnsafePtr computePassEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuComputePassEncoderSetImmediates(computePassEncoder: computePassEncoder, offset: offset, data: data, size: size); }
+extern fn void wgpuComputePassEncoderSetImmediates(UnsafePtr computePassEncoder, uint32 offset, UnsafePtr data, usize size);
+unsafe fn void computePassEncoderSetImmediates(UnsafePtr computePassEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuComputePassEncoderSetImmediates(computePassEncoder: computePassEncoder, offset: offset, data: data, size: size); }
 extern fn void wgpuComputePassEncoderSetLabel(UnsafePtr computePassEncoder, WGPUStringView label);
 unsafe fn void computePassEncoderSetLabel(UnsafePtr computePassEncoder, WGPUStringView label) { wgpuComputePassEncoderSetLabel(computePassEncoder: computePassEncoder, label: label); }
 extern fn void wgpuComputePassEncoderSetPipeline(UnsafePtr computePassEncoder, UnsafePtr pipeline);
@@ -2587,8 +2629,8 @@ extern fn void wgpuRenderBundleEncoderPushDebugGroup(UnsafePtr renderBundleEncod
 unsafe fn void renderBundleEncoderPushDebugGroup(UnsafePtr renderBundleEncoder, WGPUStringView groupLabel) { wgpuRenderBundleEncoderPushDebugGroup(renderBundleEncoder: renderBundleEncoder, groupLabel: groupLabel); }
 extern fn void wgpuRenderBundleEncoderSetBindGroup(UnsafePtr renderBundleEncoder, uint32 groupIndex, UnsafePtr group, usize dynamicOffsetCount, UnsafePtr dynamicOffsets);
 unsafe fn void renderBundleEncoderSetBindGroup(UnsafePtr renderBundleEncoder, uint32 groupIndex, UnsafePtr group, usize dynamicOffsetCount, UnsafePtr dynamicOffsets) { wgpuRenderBundleEncoderSetBindGroup(renderBundleEncoder: renderBundleEncoder, groupIndex: groupIndex, group: group, dynamicOffsetCount: dynamicOffsetCount, dynamicOffsets: dynamicOffsets); }
-@compileFor(!ARCH_WASM32) extern fn void wgpuRenderBundleEncoderSetImmediates(UnsafePtr renderBundleEncoder, uint32 offset, UnsafePtr data, usize size);
-@compileFor(!ARCH_WASM32) unsafe fn void renderBundleEncoderSetImmediates(UnsafePtr renderBundleEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuRenderBundleEncoderSetImmediates(renderBundleEncoder: renderBundleEncoder, offset: offset, data: data, size: size); }
+extern fn void wgpuRenderBundleEncoderSetImmediates(UnsafePtr renderBundleEncoder, uint32 offset, UnsafePtr data, usize size);
+unsafe fn void renderBundleEncoderSetImmediates(UnsafePtr renderBundleEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuRenderBundleEncoderSetImmediates(renderBundleEncoder: renderBundleEncoder, offset: offset, data: data, size: size); }
 extern fn void wgpuRenderBundleEncoderSetIndexBuffer(UnsafePtr renderBundleEncoder, UnsafePtr buffer, int32 format, uint64 offset, uint64 size);
 unsafe fn void renderBundleEncoderSetIndexBuffer(UnsafePtr renderBundleEncoder, UnsafePtr buffer, int32 format, uint64 offset, uint64 size) { wgpuRenderBundleEncoderSetIndexBuffer(renderBundleEncoder: renderBundleEncoder, buffer: buffer, format: format, offset: offset, size: size); }
 extern fn void wgpuRenderBundleEncoderSetLabel(UnsafePtr renderBundleEncoder, WGPUStringView label);
@@ -2627,8 +2669,8 @@ extern fn void wgpuRenderPassEncoderSetBindGroup(UnsafePtr renderPassEncoder, ui
 unsafe fn void renderPassEncoderSetBindGroup(UnsafePtr renderPassEncoder, uint32 groupIndex, UnsafePtr group, usize dynamicOffsetCount, UnsafePtr dynamicOffsets) { wgpuRenderPassEncoderSetBindGroup(renderPassEncoder: renderPassEncoder, groupIndex: groupIndex, group: group, dynamicOffsetCount: dynamicOffsetCount, dynamicOffsets: dynamicOffsets); }
 extern fn void wgpuRenderPassEncoderSetBlendConstant(UnsafePtr renderPassEncoder, UnsafePtr color);
 unsafe fn void renderPassEncoderSetBlendConstant(UnsafePtr renderPassEncoder, UnsafePtr color) { wgpuRenderPassEncoderSetBlendConstant(renderPassEncoder: renderPassEncoder, color: color); }
-@compileFor(!ARCH_WASM32) extern fn void wgpuRenderPassEncoderSetImmediates(UnsafePtr renderPassEncoder, uint32 offset, UnsafePtr data, usize size);
-@compileFor(!ARCH_WASM32) unsafe fn void renderPassEncoderSetImmediates(UnsafePtr renderPassEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuRenderPassEncoderSetImmediates(renderPassEncoder: renderPassEncoder, offset: offset, data: data, size: size); }
+extern fn void wgpuRenderPassEncoderSetImmediates(UnsafePtr renderPassEncoder, uint32 offset, UnsafePtr data, usize size);
+unsafe fn void renderPassEncoderSetImmediates(UnsafePtr renderPassEncoder, uint32 offset, UnsafePtr data, usize size) { wgpuRenderPassEncoderSetImmediates(renderPassEncoder: renderPassEncoder, offset: offset, data: data, size: size); }
 extern fn void wgpuRenderPassEncoderSetIndexBuffer(UnsafePtr renderPassEncoder, UnsafePtr buffer, int32 format, uint64 offset, uint64 size);
 unsafe fn void renderPassEncoderSetIndexBuffer(UnsafePtr renderPassEncoder, UnsafePtr buffer, int32 format, uint64 offset, uint64 size) { wgpuRenderPassEncoderSetIndexBuffer(renderPassEncoder: renderPassEncoder, buffer: buffer, format: format, offset: offset, size: size); }
 extern fn void wgpuRenderPassEncoderSetLabel(UnsafePtr renderPassEncoder, WGPUStringView label);
@@ -2775,3 +2817,5 @@ unsafe fn void renderPassEncoderWriteTimestamp(UnsafePtr renderPassEncoder, Unsa
 @compileFor(!ARCH_WASM32) unsafe fn void commandEncoderClearTexture(UnsafePtr commandEncoder, UnsafePtr texture, UnsafePtr range) { wgpuCommandEncoderClearTexture(commandEncoder: commandEncoder, texture: texture, range: range); }
 @compileFor(!ARCH_WASM32) extern fn UnsafePtr wgpuDeviceCreateShaderModuleTrusted(UnsafePtr device, UnsafePtr descriptor, uint64 runtimeChecks);
 @compileFor(!ARCH_WASM32) unsafe fn UnsafePtr deviceCreateShaderModuleTrusted(UnsafePtr device, UnsafePtr descriptor, uint64 runtimeChecks) { return wgpuDeviceCreateShaderModuleTrusted(device: device, descriptor: descriptor, runtimeChecks: runtimeChecks); }
+@compileFor(ARCH_WASM32) extern fn void wgpuAdapterPropertiesSubgroupMatrixConfigsFreeMembers(WGPUAdapterPropertiesSubgroupMatrixConfigs adapterPropertiesSubgroupMatrixConfigs);
+@compileFor(ARCH_WASM32) unsafe fn void adapterPropertiesSubgroupMatrixConfigsFreeMembers(WGPUAdapterPropertiesSubgroupMatrixConfigs adapterPropertiesSubgroupMatrixConfigs) { wgpuAdapterPropertiesSubgroupMatrixConfigsFreeMembers(adapterPropertiesSubgroupMatrixConfigs: adapterPropertiesSubgroupMatrixConfigs); }

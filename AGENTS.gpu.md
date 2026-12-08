@@ -19,10 +19,13 @@ in; *as an engine renderer* they stay out.
   architecture.md § Decided, the eighth session's entry).
   - A function is covered when the safe API calls it: a call site of its binding outside `src/native/`, as
     `kama query --refs` answers, or a call in a seam function the safe API calls.
-  - 1.0 is all of webgpu.h, 206 functions: the 199 both legs declare, the 3 only wgpu-native's webgpu.h has yet
-    (`SetImmediates`), and the 4 only emdawnwebgpu's has, which wgpu-native declares in `wgpu.h` instead
-    (`WriteTimestamp` and `MultiDrawIndirect`, two each). `wgpu.h`'s other 22 functions are reported apart; whether
-    any belongs in 1.0 is `@kama/graphics`' design pass's question.
+  - 1.0 is all of webgpu.h, 207 functions since emscripten 7.0.3's emdawnwebgpu header (2026-12-07; 206 before
+    it): the 202 both legs declare, `SetImmediates`' three among them now, and the 5 only emdawnwebgpu's has,
+    four that wgpu-native declares in `wgpu.h` instead (`WriteTimestamp` and `MultiDrawIndirect`, two each) and
+    `AdapterPropertiesSubgroupMatrixConfigsFreeMembers`. `wgpu.h`'s other 22 functions are reported apart; whether
+    any belongs in 1.0 is `@kama/graphics`' design pass's question. The bindings are generated from the emsdk
+    installed, so `tools/check-bindings.sh` fails on a machine whose emsdk is older than the one they were
+    written from, until it moves.
   - A `Destroy` stays uncovered until its row decides a safe form: no raw destroy rules out a raw one, not every one.
   - Grouped by the spec's sections, written as a committed `COVERAGE.md`, and held as the bindings are:
     `tools/check-bindings.sh` regenerates and compares it, and the covered count is a ratchet. **Built on

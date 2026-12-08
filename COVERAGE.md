@@ -11,15 +11,15 @@ wgpu-native's own extensions are counted apart.
 From three headers, each by the sha256 of its text with LF line endings:
 - wgpu-native's webgpu.h `a483031c3fed05ea5dd1c74082a71676c46c5b2b820ccca10da515c033efc997`
 - wgpu-native's wgpu.h `7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284`
-- emdawnwebgpu's webgpu.h `40e7ecd9647dc922e69d17d888d7038fbd5eb10277621eb414c8ffc278e353be`
+- emdawnwebgpu's webgpu.h `84523a6069f16faef986f5264b0e5d5543b98df4b65a6795787d8e6c09075177`
 
-**webgpu.h: 106 of 206 called.** On both legs, 106 of 199; only in wgpu-native's, 0 of 3; only in emdawnwebgpu's, 0 of 4.
+**webgpu.h: 106 of 207 called.** On both legs, 106 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
 
 **wgpu.h, wgpu-native's own extensions, apart: 1 of 22 called.**
 
 ## webgpu.h
 
-### Instances and adapters, 13 of 23
+### Instances and adapters, 13 of 24
 
 | Function | Legs | Called |
 |---|---|---|
@@ -46,6 +46,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuSupportedFeaturesFreeMembers` | both | yes |
 | `wgpuSupportedInstanceFeaturesFreeMembers` | both | no |
 | `wgpuSupportedWGSLLanguageFeaturesFreeMembers` | both | no |
+| `wgpuAdapterPropertiesSubgroupMatrixConfigsFreeMembers` | emdawnwebgpu | no |
 
 ### Devices, 5 of 10
 
@@ -199,7 +200,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuRenderBundleEncoderPopDebugGroup` | both | no |
 | `wgpuRenderBundleEncoderPushDebugGroup` | both | no |
 | `wgpuRenderBundleEncoderSetBindGroup` | both | no |
-| `wgpuRenderBundleEncoderSetImmediates` | wgpu-native | no |
+| `wgpuRenderBundleEncoderSetImmediates` | both | no |
 | `wgpuRenderBundleEncoderSetIndexBuffer` | both | no |
 | `wgpuRenderBundleEncoderSetLabel` | both | no |
 | `wgpuRenderBundleEncoderSetPipeline` | both | no |
@@ -217,7 +218,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuRenderPassEncoderPushDebugGroup` | both | no |
 | `wgpuRenderPassEncoderSetBindGroup` | both | yes |
 | `wgpuRenderPassEncoderSetBlendConstant` | both | yes |
-| `wgpuRenderPassEncoderSetImmediates` | wgpu-native | no |
+| `wgpuRenderPassEncoderSetImmediates` | both | no |
 | `wgpuRenderPassEncoderSetIndexBuffer` | both | yes |
 | `wgpuRenderPassEncoderSetLabel` | both | no |
 | `wgpuRenderPassEncoderSetPipeline` | both | yes |
@@ -242,7 +243,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuComputePassEncoderPopDebugGroup` | both | no |
 | `wgpuComputePassEncoderPushDebugGroup` | both | no |
 | `wgpuComputePassEncoderSetBindGroup` | both | yes |
-| `wgpuComputePassEncoderSetImmediates` | wgpu-native | no |
+| `wgpuComputePassEncoderSetImmediates` | both | no |
 | `wgpuComputePassEncoderSetLabel` | both | no |
 | `wgpuComputePassEncoderSetPipeline` | both | yes |
 | `wgpuComputePassEncoderAddRef` | both | no |
