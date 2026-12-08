@@ -1,0 +1,204 @@
+name: ci
+
+# @kama/gpu's gate, tools/test.sh, on GitHub's hosted runners, Linux, Windows and macOS, on main's newest commit. Each leg
+# builds the kama .kama-version pins, and no other (kyoten's web-and-native.md § Decided, 2026-12-08, the owner: "We
+# should only test against the bumped kama version for each project"), kept in the Actions cache by its commit, so a
+# runner builds it once a bump; then what a machine fetches once, and the gate as it stands. A hosted runner has no GPU,
+# so the native legs draw on a software adapter, as wgpu's own CI does (Mesa's lavapipe on Linux, Windows' own WARP,
+# Metal on macOS's runners), a window opens on Linux under Xvfb, and the browser legs run in the pinned browsers. Edge and
+# Chrome as installed run on a real GPU, so they are left out by name (KAMA_BROWSERS_INSTALLED=0). Each FAIL line is an
+# annotation, readable without signing in, carrying the output printed after it (.github/annotate.awk, kyoten's).
+
+# A newer push cancels the run before it, as kama's and kyoten's CI do: the latest run is what matters (the owner,
+# 2026-12-08). A change to docs alone runs nothing, but to the roadmap and COVERAGE.md, which the gate holds
+# (tools/check-roadmap.sh, tools/check-bindings.sh).
+on:
+  push:
+    branches: [main]
+    paths: ['**', '.github/**', '.kama-version', '.siblings', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
+  pull_request:
+    branches: [main]
+    paths: ['**', '.github/**', '.kama-version', '.siblings', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-26.04, name: linux-x64, shell: bash }
+          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}' }
+          - { os: macos-26, name: macos-arm64, shell: bash }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+        working-directory: kama-gpu
+    env:
+      KAMA_BROWSERS_INSTALLED: '0'      # Edge and Chrome as installed want a real GPU (tools/browsers.mjs)
+      WGPU_NATIVE_VERSION: v29.0.1.1    # the wgpu-native @kama/gpu is built and held on
+    steps:
+      # The whole history: tools/check-roadmap.sh reads ROADMAP.md's, so no row id is ever issued twice.
+      - uses: actions/checkout@v7
+        with: { path: kama-gpu, fetch-depth: 0 }
+
+      # The pin's commit is the cache's key: a runner builds kama once a bump, and restores it after.
+      - name: The kama .kama-version pins
+        id: pin
+        shell: bash
+        run: |
+          echo "version=$(sed -n 's/^KAMA_VERSION=//p' .kama-version)" >> "$GITHUB_OUTPUT"
+          echo "build=$(sed -n 's/^KAMA_BUILD=//p' .kama-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: kama-pin
+          key: kama-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.build }}
+
+      # On Windows the gate runs in msys2 UCRT64, as on the machine that develops it, with the Windows PATH inherited
+      # so emsdk's and node's own setup steps reach it.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            make bison flex diffutils git unzip curl mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-glfw
+
+      # GLFW for the native window, Xvfb for a display, Mesa's lavapipe for a Vulkan adapter on a runner with no GPU, and
+      # unprivileged user namespaces for an unzipped Chrome for Testing's sandbox, which Ubuntu's AppArmor refuses. apt
+      # only for what the image lacks, as kama's CI does (Ubuntu's archive once failed from the runners for hours).
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          miss=
+          for p in flex bison make clang unzip xz-utils libglfw3-dev xvfb mesa-vulkan-drivers libvulkan1; do dpkg -s "$p" >/dev/null 2>&1 || miss="$miss $p"; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y $miss; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Homebrew's GLFW, which Apple's clang finds only through CPATH and LIBRARY_PATH, and its bison and flex, which
+      # kama's build alone wants: none on a cache hit.
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew untap aws/tap 2>/dev/null || true
+          brew install glfw
+          echo "CPATH=/opt/homebrew/include" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=/opt/homebrew/lib" >> "$GITHUB_ENV"
+          if [ "${{ steps.cache.outputs.cache-hit }}" != true ]; then
+            brew install bison flex
+            echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          fi
+
+      # The pin, made as kyoten's AGENTS.kyoten.md § Build makes it: a clean clone of kama at the commit, built, its
+      # binary copied with the trees it reads, and cached at once, so a red gate keeps it.
+      - name: kama at the commit .kama-version names
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          build="${{ steps.pin.outputs.build }}"
+          git clone -q --filter=blob:none --no-checkout https://github.com/cosmic-canopy/kama.git ../kama
+          git -C ../kama checkout -q "${build#g}"
+          make -C ../kama -j4 > ../kama-build.log 2>&1 || { tail -n 30 ../kama-build.log; exit 1; }
+          plat="$(sh ../kama/tools/platform.sh)"
+          mkdir -p ../kama-pin
+          cp "../kama/out/$plat/"kama* ../kama-pin/
+          cp -R ../kama/lib ../kama/include ../kama/prelude ../kama-pin/
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: kama-pin
+          key: kama-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.build }}
+
+      # The gate takes $KAMA, and says nothing of a compiler that is not the pin, so this step does.
+      - name: KAMA, the pin
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          kama="$(cd ../kama-pin && pwd)/kama$exe"
+          got="$("$kama" --version)"
+          want="kama ${{ steps.pin.outputs.version }}+${{ steps.pin.outputs.build }}"
+          echo "$got"
+          [ "$got" = "$want" ] || { echo "::error title=kama (${{ matrix.name }})::the pin runs '$got', not '$want'"; exit 1; }
+          echo "KAMA=$kama" >> "$GITHUB_ENV"
+
+      # The repositories the package builds beside, at the commits .siblings records.
+      - name: The repositories beside the package, at the commits .siblings records
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          tools/siblings.sh checkout
+
+      # wgpu-native where the gate looks for it, by kama's own fetch-webgpu.sh at the pin, and on Windows DXC beside it
+      # (kyoten's rendering.md § Decided, 2026-11-18), by @kama/gpu's fetch-dxc.sh, as on a machine.
+      - name: wgpu-native, and DXC on Windows
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          build="${{ steps.pin.outputs.build }}"
+          [ -d ../kama ] || git clone -q --filter=blob:none --no-checkout https://github.com/cosmic-canopy/kama.git ../kama
+          git -C ../kama checkout -q "${build#g}" -- tools
+          plat="$(sh ../kama/tools/platform.sh)"
+          KAMA_WGPU_DIR="./third_party/wgpu/$plat" bash ../kama/tools/fetch-webgpu.sh
+          if [ "$RUNNER_OS" = Windows ]; then bash ./tools/fetch-dxc.sh; fi
+
+      - uses: emscripten-core/setup-emsdk@v16
+        with: { version: 7.0.3 }
+      - uses: actions/setup-node@v7
+        with: { node-version: '24' }
+
+      # emscripten's emdawnwebgpu port, which a first web build with WebGPU fetches into emsdk's cache, and whose header
+      # tools/check-bindings.sh holds the bindings to before any web build of the gate's.
+      - name: emscripten's emdawnwebgpu port
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          printf 'int main(void) { return 0; }' > ../port.c
+          emcc --use-port=emdawnwebgpu ../port.c -o ../port.js
+
+      - name: The pinned browsers
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          if [ "$RUNNER_OS" = Windows ]; then dir="$(cygpath -m "$RUNNER_TEMP")/browsers"; else dir="$RUNNER_TEMP/browsers"; fi
+          echo "KAMA_BROWSERS=$dir" >> "$GITHUB_ENV"
+          KAMA_BROWSERS="$dir" tools/fetch-browsers.sh
+
+      # Each FAIL line is also an annotation as it is printed, carrying the run's own output after it (GitHub keeps ten
+      # a step). A wasm leg with no emcc or node is skipped where a machine lacks them; here it would test nothing. On
+      # Linux the gate runs under Xvfb, so a window opens as on a desktop.
+      - name: The gate, tools/test.sh
+        timeout-minutes: 180
+        run: |
+          set -o pipefail
+          for t in emcc node; do
+            command -v "$t" >/dev/null || { echo "::error title=gate (${{ matrix.name }})::no $t on PATH, so the wasm legs would be skipped"; exit 1; }
+          done
+          display=(); [ "$RUNNER_OS" = Linux ] && display=(xvfb-run -a -s "-screen 0 1920x1080x24")
+          ${display[@]+"${display[@]}"} tools/test.sh 2>&1 | tee ../gate.log | awk -v title="gate (${{ matrix.name }})" -f .github/annotate.awk
+
+      # What failed, as annotations: a setup step's last lines when the gate never started, else the gate's FAIL lines
+      # and its last lines; and the gate's end in the summary.
+      - name: What failed
+        if: failure()
+        run: |
+          enc() { awk 'BEGIN { ORS = "%0A" } { gsub(/%/, "%25"); sub(/[[:cntrl:]]+$/, ""); print }'; }
+          if [ ! -f ../gate.log ]; then
+            [ -f ../setup.log ] && echo "::error title=setup (${{ matrix.name }}) its last lines::$(tail -n 25 ../setup.log | cut -c1-150 | enc)"
+            exit 0
+          fi
+          echo "::error title=gate (${{ matrix.name }}) FAIL lines::$(grep -E '^(FAIL|test: |check-roadmap: )' ../gate.log | head -25 | cut -c1-150 | enc)"
+          echo "::error title=gate (${{ matrix.name }}) its last lines::$(tail -n 25 ../gate.log | cut -c1-150 | enc)"
+      - name: The gate's end
+        if: always()
+        run: |
+          [ -f ../gate.log ] || exit 0
+          { echo '```'; tail -n 40 ../gate.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

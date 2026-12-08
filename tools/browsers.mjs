@@ -6,8 +6,10 @@
 //   node tools/browsers.mjs flags <browser>  # the `kama run` options that browser takes, one a line (none for most)
 //   node tools/browsers.mjs kind <browser>   # firefox, chrome-for-testing, edge or chrome: which leg it runs
 //
-// $KAMA_BROWSER alone when it is set. Exit 3 when the list is empty. The pinned browsers are never auto-updated, so a red
-// run can be reproduced; what each is, and how it was verified, is in that folder's README.md.
+// $KAMA_BROWSER alone when it is set. $KAMA_BROWSERS_INSTALLED=0 leaves Edge and Chrome as installed out: they run as a
+// player's, on a real GPU, which a hosted runner has none of (kyoten's web-and-native.md § Decided, 2026-12-08), so CI
+// runs the pinned ones alone. Exit 3 when the list is empty. The pinned browsers are never auto-updated, so a red run
+// can be reproduced; what each is, and how it was verified, is in that folder's README.md.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,8 +50,9 @@ function firefox() {
         : 'firefox/firefox');
 }
 
-// Edge and Chrome as installed, one of each.
+// Edge and Chrome as installed, one of each, unless $KAMA_BROWSERS_INSTALLED is 0.
 function installed() {
+    if (process.env.KAMA_BROWSERS_INSTALLED === '0') return [];
     const local = process.env.LOCALAPPDATA || '';
     const candidates = process.platform === 'win32' ? [
         'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',

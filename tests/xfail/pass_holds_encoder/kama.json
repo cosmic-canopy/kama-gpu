@@ -2,7 +2,7 @@
   "name": "pass_holds_encoder",
   "version": "0.1.0",
   "kind": "executable",
-  "kama": ">=0.9.874",
+  "kama": ">=0.9.1085",
   "description": "Must not compile: an encoder recorded on, finished or copied while a pass holds it, and a pass copied",
   "entry": "src/main.kama",
   "webgpu": true,

@@ -1,0 +1,10 @@
+# The kama compiler this package's CI builds, and runs the gate on, and no other (kyoten's web-and-native.md § Decided,
+# 2026-12-08: each project's CI builds the kama its own .kama-version pins, moved by each bump): the commit below, from a
+# clean clone. A bump is a commit of its own, made with the gate green on the new compiler, that moves these two lines
+# and raises every manifest's "kama" minimum to the same version, until the package is stable enough for a minimum of
+# its own (the owner, 2026-12-08). Locally the gate takes $KAMA, kyoten's pin being this one:
+#   KAMA=../kyoten/.kama-pin/kama.exe tools/test.sh
+#
+# 2026-12-08: first pin, 0.9.1085 (30480394), kyoten's, on which the gate was green in kyoten's sixty-sixth session.
+KAMA_VERSION=0.9.1085
+KAMA_BUILD=g30480394

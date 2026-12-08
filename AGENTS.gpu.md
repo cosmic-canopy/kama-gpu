@@ -1982,3 +1982,16 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
 
 On Windows, drive kama from msys2 UCRT64 (kama's `docs/platforms/windows.md`). Where `kama` is not on the `PATH`, use
 `../kama/out/UCRT64-x86_64/kama.exe`.
+
+**CI runs the gate** (`.github/workflows/ci.yml`) on GitHub's hosted runners, Linux, Windows and macOS, on `main`'s
+newest commit, a newer push cancelling the run before it, and a change to docs alone, but the roadmap and `COVERAGE.md`,
+running nothing. It builds the kama `.kama-version` pins, and no other, cached by its commit; checks out `@kama/window`
+at the commit `.siblings` records (`tools/siblings.sh`, kyoten's: moving it is a commit of this package's); fetches
+wgpu-native by kama's own `tools/fetch-webgpu.sh` at the pin, DXC on Windows by `tools/fetch-dxc.sh`, and emscripten's
+emdawnwebgpu port before the bindings are checked; and draws natively on a software adapter, as wgpu's own CI does:
+Mesa's lavapipe on Linux, WARP on Windows, Metal on macOS's runners. The pinned browsers are fetched by
+`tools/fetch-browsers.sh` (kyoten's), and Edge and Chrome as installed are left out (`KAMA_BROWSERS_INSTALLED=0`), since
+they run on a real GPU, which a hosted runner has none of. On Linux the gate runs under Xvfb, so a window opens. Each
+FAIL line is an annotation carrying the output after it (`.github/annotate.awk`, kyoten's). A bump is a commit of its
+own, made with the gate green on the new compiler, that moves the pin and raises every manifest's `"kama"` minimum to it
+(kyoten's web-and-native.md § Decided, 2026-12-08).
