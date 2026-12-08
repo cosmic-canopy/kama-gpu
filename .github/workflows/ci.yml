@@ -158,12 +158,12 @@ jobs:
         with: { node-version: '24' }
 
       # emscripten's emdawnwebgpu port, which a first web build with WebGPU fetches into emsdk's cache, and whose header
-      # tools/check-bindings.sh holds the bindings to before any web build of the gate's.
+      # tools/check-bindings.sh holds the bindings to before any web build of the gate's. The port is C++, so em++ links it.
       - name: emscripten's emdawnwebgpu port
         run: |
           exec > >(tee -a ../setup.log) 2>&1
-          printf 'int main(void) { return 0; }' > ../port.c
-          emcc --use-port=emdawnwebgpu ../port.c -o ../port.js
+          printf 'int main() { return 0; }' > ../port.cpp
+          em++ --use-port=emdawnwebgpu ../port.cpp -o ../port.js
 
       - name: The pinned browsers
         run: |
