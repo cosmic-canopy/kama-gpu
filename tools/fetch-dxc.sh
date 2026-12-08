@@ -41,8 +41,15 @@ trap 'rm -rf "$WORK"' EXIT
 
 curl -fsSL -o "$WORK/dxc.zip" "$DXC_URL" || fail "could not download $DXC_URL"
 echo "$DXC_SHA256  $WORK/dxc.zip" | sha256sum -c - >/dev/null 2>&1 || fail "$DXC_ASSET is not the file pinned: its SHA-256 is not $DXC_SHA256"
-unzip -q "$WORK/dxc.zip" "bin/$ARCH/dxcompiler.dll" LICENSE-MS.txt LICENSE-LLVM.txt LICENCE-MIT.txt -d "$WORK/x" \
-    || fail "$DXC_ASSET lacks bin/$ARCH/dxcompiler.dll or a licence file"
+# The release stores Windows separators (`bin\x64\dxcompiler.dll`): msys2's unzip matches that name only by a
+# wildcard (kyoten's CI, 2026-12-08), and Info-ZIP outside Windows extracts such a name with a warning, status 1,
+# where libarchive's unzip matches it plainly. So `?` stands for the separator, a warning is not a failure, and the files
+# are then held to be there.
+status=0
+unzip -q "$WORK/dxc.zip" "bin?$ARCH?dxcompiler.dll" LICENSE-MS.txt LICENSE-LLVM.txt LICENCE-MIT.txt -d "$WORK/x" || status=$?
+[ "$status" -le 1 ] && [ -s "$WORK/x/bin/$ARCH/dxcompiler.dll" ] && [ -s "$WORK/x/LICENSE-MS.txt" ] \
+    && [ -s "$WORK/x/LICENSE-LLVM.txt" ] && [ -s "$WORK/x/LICENCE-MIT.txt" ] \
+    || fail "$DXC_ASSET lacks bin/$ARCH/dxcompiler.dll or a licence file (unzip said $status)"
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
