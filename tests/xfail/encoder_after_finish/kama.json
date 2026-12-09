@@ -2,7 +2,7 @@
   "name": "encoder_after_finish",
   "version": "0.1.0",
   "kind": "executable",
-  "kama": ">=0.9.1085",
+  "kama": ">=0.9.1103",
   "description": "Must not compile: an encoder used after finish() consumed it",
   "entry": "src/main.kama",
   "webgpu": true,

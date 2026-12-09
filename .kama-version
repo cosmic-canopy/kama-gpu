@@ -6,5 +6,10 @@
 #   KAMA=../kyoten/.kama-pin/kama.exe tools/test.sh
 #
 # 2026-12-08: first pin, 0.9.1085 (30480394), kyoten's, on which the gate was green in kyoten's sixty-sixth session.
-KAMA_VERSION=0.9.1085
-KAMA_BUILD=g30480394
+# 2026-12-09: 0.9.1085 -> 0.9.1103 (a664c29b), kyoten's, in kyoten's bump of its sixty-seventh session: `kama query`'s
+# schemas 2 and 3, a call holding the views it is handed apart (KR-487) and a package's `@disjoint` split
+# (KR-459) among what moved, and kama's check of emscripten's settings carrying it past emsdk 7.0.3: this package's
+# CI moves to 7.0.4 with it. The native legs here on it, as kyoten's rule since that day has a bump run its smoke,
+# and CI the rest.
+KAMA_VERSION=0.9.1103
+KAMA_BUILD=ga664c29b
