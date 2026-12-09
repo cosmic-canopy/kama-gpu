@@ -15,7 +15,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 
 **webgpu.h: 106 of 207 called.** On both legs, 106 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
 
-**wgpu.h, wgpu-native's own extensions, apart: 1 of 22 called.**
+**wgpu.h, wgpu-native's own extensions, apart: 2 of 22 called.**
 
 ## webgpu.h
 
@@ -351,14 +351,14 @@ From three headers, each by the sha256 of its text with LF line endings:
 |---|---|---|
 | `wgpuQueueSubmitForIndex` | wgpu-native | no |
 
-### Errors and debugging, 0 of 6
+### Errors and debugging, 1 of 6
 
 | Function | Legs | Called |
 |---|---|---|
 | `wgpuGenerateReport` | wgpu-native | no |
 | `wgpuSetLogCallback` | wgpu-native | no |
 | `wgpuSetLogLevel` | wgpu-native | no |
-| `wgpuGetVersion` | wgpu-native | no |
+| `wgpuGetVersion` | wgpu-native | yes |
 | `wgpuDeviceStartGraphicsDebuggerCapture` | wgpu-native | no |
 | `wgpuDeviceStopGraphicsDebuggerCapture` | wgpu-native | no |
 
