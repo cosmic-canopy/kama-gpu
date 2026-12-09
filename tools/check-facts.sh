@@ -91,6 +91,7 @@ plain unwritten
 plain lostfinish
 plain lostcreate
 plain unsubmittedkept
+plain rodepth
 aborts abort-nohandler "a device with no uncaptured callback aborts on its first error" "wgpu uncaptured error"
 aborts abort-internal "pushing an Internal error scope aborts" "invalid error filter"
 aborts abort-emptypop "popping an error scope with none pushed aborts" 'called `Option::unwrap()` on a `None` value'

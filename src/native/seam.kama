@@ -8,7 +8,7 @@ export {
     adapterMarkNew, adapterMarkHold, adapterMarkRelease,
     requestDeviceOf, deviceRequestPoll, deviceRequestTakeDevice, deviceRequestTakeState, deviceRequestMessage,
     deviceRequestConsumed, deviceRequestDrop,
-    mapAsync, mapPoll, mapMessage, mapDrop, mapBytes, stateKeep, queueSubmitChecked, refuseOn, refuseInPass, quietBegin, quietEnd,
+    mapAsync, mapPoll, mapMessage, mapDrop, mapBytes, stateKeep, textureUsageAdded, queueSubmitChecked, refuseOn, refuseInPass, quietBegin, quietEnd,
     pollDevice, createPackageInstance,
     LOSS_DESTROYED, stateUnwatched, stateHold, stateRelease, stateWatched, stateTakeErrors, errorsCount,
     errorsDropped, errorsKind, errorsLength, errorsMessage, errorsFree, stateLost, stateLostLength, stateLostMessage,
@@ -60,6 +60,7 @@ extern fn int32 gpuseam_device_request_message(UnsafePtr request, UnsafePtr<uint
 extern fn void gpuseam_device_request_drop(UnsafePtr request);
 extern fn UnsafePtr gpuseam_map_async(UnsafePtr buffer, UnsafePtr state, uint64 mode, usize offset, usize size);
 extern fn void gpuseam_state_keep(UnsafePtr state, UnsafePtr device, UnsafePtr queue);
+extern fn uint64 gpuseam_texture_usage_added(UnsafePtr state, uint64 usage, int32 depth_or_stencil);
 extern fn void gpuseam_queue_submit(UnsafePtr queue, UnsafePtr state, UnsafePtr commands);
 extern fn void gpuseam_refuse(UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length);
 extern fn void gpuseam_refuse_in_pass(UnsafePtr pass, UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length);
@@ -137,6 +138,9 @@ unsafe fn UnsafePtr mapAsync(UnsafePtr buffer, UnsafePtr state, uint64 mode, usi
     return gpuseam_map_async(buffer: buffer, state: state, mode: mode, offset: offset, size: size);
 }
 unsafe fn void stateKeep(UnsafePtr state, UnsafePtr device, UnsafePtr queue) { gpuseam_state_keep(state: state, device: device, queue: queue); }
+unsafe fn uint64 textureUsageAdded(UnsafePtr state, uint64 usage, int32 depth_or_stencil) {
+    return gpuseam_texture_usage_added(state: state, usage: usage, depth_or_stencil: depth_or_stencil);
+}
 unsafe fn void queueSubmitChecked(UnsafePtr queue, UnsafePtr state, UnsafePtr commands) { gpuseam_queue_submit(queue: queue, state: state, commands: commands); }
 unsafe fn void refuseOn(UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length) {
     gpuseam_refuse(device: device, message: message, length: length);

@@ -4,9 +4,10 @@
 // every leg:
 // - a device destroyed through its raw handle, as a test stands in for a loss: a map asked of it fails, a command buffer
 //   finished before the loss is not submitted after it, and the device says it is lost;
-// - a real loss: on the fallback adapter, a pass that tests a stored depth through a read-only attachment, then its
-//   copy mapped. wgpu-native v29's D3D12 loses the device there (WARP natively on Windows), and every other leg draws
-//   it; either way the program goes on, and the texel is drawn or the device says it is lost.
+// - what was a real loss: on the fallback adapter, a pass that tests a stored depth through a read-only attachment, then
+//   its copy mapped. wgpu-native v29's D3D12 loses the device there (WARP natively on Windows) on a depth texture made
+//   for rendering alone, so the package adds TextureBinding under one, its usage still the asked one (item 13's stopgap
+//   until wgpu-native 30), and every leg must draw it; a loss is still said in its words, the program going on.
 //
 // They report through `Verdicts`, which the check reads each tick, as the pass cases do.
 
@@ -23,7 +24,10 @@ import {
     gpu::TextureUsage, gpu::CompareFunction, gpu::ShaderModuleDescriptor, gpu::ShaderModule,
     gpu::DepthStencilState, gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState, gpu::Layout,
     gpu::RenderPipelineDescriptor, gpu::RenderPipeline,
-    Verdicts, readOptions, destroyDevice,
+    gpu::BindGroup, gpu::BindGroupLayout, gpu::BindGroupLayoutDescriptor, gpu::BindGroupDescriptor, gpu::BindingLayout,
+    gpu::BindingResource, gpu::TextureBindingLayout, gpu::TextureSampleType, gpu::ShaderStage,
+    gpu::ErrorFilter, gpu::ErrorScope, gpu::ScopePop, gpu::PopStatus, gpu::AdapterInfo, gpu::Backend,
+    Verdicts, readOptions, destroyDevice, wgpuNativeMajor, madeUsage,
 };
 export { LostRun };
 
@@ -59,6 +63,7 @@ type resource LostRun {
     Optional<Queue> queue = Optional::None;
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> reading = Optional::None;
+    Optional<ScopePop> sampling = Optional::None;     // the scope around binding the depth texture to a shader
     Optional<CommandBuffer> early = Optional::None;   // finished before its device was destroyed
 
     public ctor make(bool adapterOptional, bool noFallbackAdapter) {
@@ -85,6 +90,7 @@ type resource LostRun {
         else if (this.stage == 14) { this.awaitReadOnlyMap(); }
         if (this.stage == 999) {
             this.early = Optional::None;
+            this.sampling = Optional::None;
             this.reading = Optional::None;
             this.readback = Optional::None;
             this.queue = Optional::None;
@@ -170,6 +176,8 @@ type resource LostRun {
         Optional<BufferRead> started = Optional::None;
         match (this.device) {
             case Some(value: d): {
+                this.found.add(name: "on the adapter asked for first, the package adds TextureBinding under a depth or stencil texture made for rendering on Direct3D 12 below wgpu-native 30, and nothing anywhere else",
+                               why: addedUnder(d: d));
                 Buffer b = d.createBuffer(descriptor: BufferDescriptor.make(size: 256, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
                 CommandEncoder encoder = d.createCommandEncoder();
                 this.early = Optional::Some(value: give encoder.finish());
@@ -250,6 +258,36 @@ type resource LostRun {
                 RenderPipeline tested = d.createRenderPipeline(descriptor: give p);
                 Texture color = lostTexture(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc);
                 Texture depth = lostTexture(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment);
+                // A texture reports the usage it was made with, whatever the package adds under it: natively on Direct3D 12
+                // below wgpu-native 30, TextureBinding (AGENTS.gpu.md item 13, the read-only depth's stopgap).
+                TextureUsage forRendering = TextureUsage::RenderAttachment;
+                uint64 wanted = forRendering.bits();
+                uint64 reported = depth.usage().bits();
+                string usageWhy = "";
+                if (reported != wanted) { usageWhy = "it reports the usage bits ${reported}, where it was made with ${wanted}"; }
+                this.found.add(name: "a depth texture made for rendering alone reports that usage alone, whatever the package adds under it",
+                               why: give usageWhy);
+                this.found.add(name: "on the fallback adapter, the package adds TextureBinding under a depth or stencil texture made for rendering on Direct3D 12 below wgpu-native 30, and nothing anywhere else",
+                               why: addedUnder(d: d));
+                // ...and is refused as a shader's texture, as WebGPU refuses it: what the package adds never reaches the
+                // program. Its view's usage is the asked one, which wgpu checks a bound view against.
+                ErrorScope around = d.pushErrorScope(filter: ErrorFilter::Validation);
+                TextureBindingLayout sampledDepth = TextureBindingLayout.make();
+                sampledDepth.sampleType = TextureSampleType::Depth;
+                BindGroupLayoutDescriptor sl = BindGroupLayoutDescriptor.make();
+                sl.entry(binding: 0, visibility: ShaderStage::Fragment, layout: BindingLayout::Texture(layout: sampledDepth));
+                BindGroupLayout sampledLayout = d.createBindGroupLayout(descriptor: give sl);
+                BindGroupDescriptor depthGroup = BindGroupDescriptor.make(layout: give sampledLayout);
+                depthGroup.entry(binding: 0, resource: BindingResource::Texture(view: lostView(t: depth)));
+                BindGroup refused = d.createBindGroup(descriptor: give depthGroup);
+                Result<ScopePop, GpuError> popped = give around.pop();
+                match (give popped) {
+                    case Ok(value: answer): { this.sampling = Optional::Some(value: give answer); }
+                    case Err(error: e): {
+                        string said = e.message();
+                        this.found.add(name: "a depth texture made for rendering alone is refused as a shader's texture", why: "the scope's pop was refused: " + said);
+                    }
+                };
                 uint64 bytes = cast<uint64>(ROW) * cast<uint64>(SIDE);
                 Buffer b = d.createBuffer(descriptor: BufferDescriptor.make(size: bytes, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
                 CommandEncoder encoder = d.createCommandEncoder();
@@ -282,12 +320,32 @@ type resource LostRun {
         this.next(to: 14);
     }
 
-    // The texel drawn, or the device lost; either way the program is here to say so.
+    // The texel drawn. Natively on Direct3D 12 below wgpu-native 30 the package adds TextureBinding to the depth texture, so
+    // the pass that lost the device draws (wgpu #9346, first in wgpu 30; AGENTS.gpu.md item 13). A loss is still said in
+    // its words, the program here to say it.
     unsafe fn void awaitReadOnlyMap() {
         match (this.device) { case Some(value: d): { d.poll(wait: true); } case None: { } };
         ReadStatus s = match (this.reading) { case Some(value: r): r.poll(); case None: ReadStatus::Failed(error: GpuError::Taken); };
         bool pending = match (s) { case Pending: true; case _: false; };
-        if (pending && this.waited < SETTLE) { return; }
+        PopStatus sampled = match (this.sampling) { case Some(value: p): p.poll(); case None: PopStatus::Ready(caught: Optional::None); };
+        bool scopePending = match (sampled) { case Pending: true; case _: false; };
+        if ((pending || scopePending) && this.waited < SETTLE) { return; }
+        bool asked = this.sampling.isSome();
+        string refusal = "";
+        match (give sampled) {
+            case Pending: { refusal = "the scope's pop never settled"; }
+            case Failed(error: e): { string said = e.message(); refusal = "the scope's pop failed: " + said; }
+            case Ready(caught: c): {
+                match (give c) {
+                    case Some(value: report): { refusal = ""; string words = report.message(); if (asked) { println(s: "info a depth texture made for rendering alone, bound as a shader's texture: " + words); } }
+                    case None: { refusal = "the bind group was made, where WebGPU refuses a texture made without TextureBinding"; }
+                };
+            }
+        };
+        if (asked) {
+            this.sampling = Optional::None;
+            this.found.add(name: "a depth texture made for rendering alone is refused as a shader's texture", why: copy refusal);
+        }
         Optional<DeviceLoss> loss = match (this.device) { case Some(value: d): d.lost(); case None: Optional::None; };
         string why = "";
         match (s) {
@@ -299,13 +357,13 @@ type resource LostRun {
                 else { why = "the map answered, but not the texel drawn"; }
             }
             case Failed(error: e): {
-                if (loss.isSome()) { println(s: "info read-only depth on the fallback adapter: the device was lost, " + lossSaid(loss: loss)); }
+                if (loss.isSome()) { why = "the device was lost, " + lossSaid(loss: loss); }
                 else { string said = e.message(); why = "the map failed, and the device does not say it is lost: " + said; }
             }
         };
         this.reading = Optional::None;
         this.readback = Optional::None;
-        this.found.add(name: "a read-only depth pass on the fallback adapter, then a map, never end the program: the texel drawn, or the device lost", why: give why);
+        this.found.add(name: "a read-only depth pass on the fallback adapter, its depth texture made for rendering alone, draws, and a map after it answers", why: give why);
         this.next(to: 999);
     }
 }
@@ -315,3 +373,42 @@ unsafe fn Texture lostTexture(ref Device d, TextureFormat format, TextureUsage u
 }
 
 unsafe fn TextureView lostView(ref Texture t) { return t.createView(descriptor: TextureViewDescriptor.make()); }
+
+// What the package makes a texture with under the usage asked, read past its `usage()`, which reports the asked one:
+// natively on Direct3D 12 below wgpu-native 30, TextureBinding under a depth or stencil texture made for rendering,
+// which its read-only attachment needs (AGENTS.gpu.md item 13); nothing under a colour target, under a texture asked
+// for TextureBinding already or not made for rendering, on any other backend, or on the web. A copy of the texture
+// reports the asked usage too. "" when each is made as due.
+unsafe fn string addedUnder(ref Device d) {
+    AdapterInfo info = d.adapterInfo();
+    Backend backend = info.backend();
+    bool d3d12 = match (backend) { case D3D12: true; case _: false; };
+    int32 major = wgpuNativeMajor();
+    bool added = d3d12 && major >= 0 && major < 30;
+    string backendName = d3d12 ? "Direct3D 12" : "a backend other than Direct3D 12";
+    string addedWords = added ? "TextureBinding" : "nothing";
+    println(s: "info on ${backendName}, wgpu-native ${major} (-1 on the web): the package adds ${addedWords} under a depth texture made for rendering");
+    string why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment, added: added);
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Stencil8, usage: TextureUsage::RenderAttachment, added: added); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth24PlusStencil8, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc, added: added); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment | TextureUsage::TextureBinding, added: false); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::CopySrc, added: false); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment, added: false); }
+    return why;
+}
+
+unsafe fn string madeAs(ref Device d, TextureFormat format, TextureUsage usage, bool added) {
+    Texture t = lostTexture(d: d, format: format, usage: usage);
+    TextureUsage binding = TextureUsage::TextureBinding;
+    uint64 asked = usage.bits();
+    uint64 due = added ? asked | binding.bits() : asked;
+    uint64 made = madeUsage(texture: t.raw());
+    uint64 reported = t.usage().bits();
+    string name = format.name();
+    if (made != due) { return "${name} asked for the usage bits ${asked} was made with ${made}, where ${due} was due"; }
+    if (reported != asked) { return "${name} asked for the usage bits ${asked} reports ${reported}"; }
+    Texture again = copy t;
+    uint64 copied = again.usage().bits();
+    if (copied != asked) { return "a copy of ${name} asked for the usage bits ${asked} reports ${copied}"; }
+    return "";
+}

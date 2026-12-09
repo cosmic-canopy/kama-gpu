@@ -31,4 +31,10 @@ int64_t gputests_private_bytes(void);
 // their own unload at the process's exit. -1 on the web. (opengl32.dll itself says nothing: wgpu_native.dll imports it.)
 int32_t gputests_opengl_adapters(void *instance);
 
+// wgpu-native's major version natively, as wgpuGetVersion answers it (0 for a build that names none); -1 on the web.
+int32_t gputests_wgpu_native_major(void);
+
+// The usage a texture was made with, as the backend holds it: past the package, which reports the usage asked for.
+uint64_t gputests_texture_usage(void *texture);
+
 #endif

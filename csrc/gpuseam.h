@@ -145,6 +145,11 @@ void gpuseam_state_release(gpuseam_state *state);
 // earlier write; wgpu-native keeps them until the next submit), and every submit asks the device whether it can still
 // take work. Kept once; nothing on the web.
 void gpuseam_state_keep(gpuseam_state *state, WGPUDevice device, WGPUQueue queue);
+// The usage the package adds under a texture's own, natively, for a backend that would otherwise lose the device:
+// TextureBinding on a depth or stencil texture made for rendering on Direct3D 12 below wgpu-native 30, whose read-only
+// attachment needs it (AGENTS.gpu.md item 13), as the adapter it was requested from answers. 0 everywhere else: on the
+// web, and for a device adopted from elsewhere, whose adapter the package never saw (NULL `state`).
+uint64_t gpuseam_texture_usage_added(gpuseam_state *state, uint64_t usage, int32_t depth_or_stencil);
 // A command buffer submitted, natively only once the device is known to take work: a submit to a lost or destroyed
 // device goes nowhere, as in a browser, where wgpu-native would end the process, and the loss is recorded.
 void gpuseam_queue_submit(WGPUQueue queue, gpuseam_state *state, WGPUCommandBuffer commands);

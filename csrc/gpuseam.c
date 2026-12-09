@@ -65,6 +65,7 @@ struct gpuseam_state {
     int32_t count;
     int64_t dropped;                    // what did not fit since the last drain
     atomic_int lost;                    // 0, else GPUSEAM_LOSS_*, published once the message is kept
+    atomic_int depth_binding;           // natively, 1 where a depth or stencil texture made for rendering is given TextureBinding
     char *lost_message;
     int32_t lost_length;
     gpuseam_scope *top;                 // its error scopes, the innermost first, of every thread (each holds the block)
@@ -217,6 +218,7 @@ static gpuseam_state *state_new(int32_t watched) {
     atomic_init(&s->holders, 1);
     atomic_flag_clear(&s->lock);
     atomic_init(&s->lost, 0);
+    atomic_init(&s->depth_binding, 0);
     s->watched = watched;
     atomic_fetch_add_explicit(&g_states_alive, 1, memory_order_relaxed);
     return s;
@@ -804,6 +806,33 @@ void gpuseam_state_keep(gpuseam_state *s, WGPUDevice device, WGPUQueue queue) {
 #endif
 }
 
+// ---- a read-only depth on Direct3D 12, below wgpu-native 30 ---------------------------------------------------------
+
+#ifndef __EMSCRIPTEN__
+// Whether `device` takes a depth or stencil texture made for rendering alone through a read-only attachment: not on
+// Direct3D 12 below wgpu-native 30. wgpu 29 moves such an attachment into a shader-resource state, which Direct3D 12
+// refuses on a resource made without one (D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, set where the usage lacks
+// TextureBinding), and the device is lost (tests/facts, `rodepth`). wgpu #9346 fixed it, first in wgpu 30; wgpu-native's
+// newest, v29.0.1.1, is on wgpu 29.0.1. The version is wgpu-native's own, its parts a byte each, the major first. Asked of
+// the adapter a device is requested from, since wgpu-native v29 leaves wgpuDeviceGetAdapterInfo unimplemented (a panic).
+static int32_t loses_read_only_depth(WGPUAdapter adapter) {
+    if ((wgpuGetVersion() >> 24) >= 30) return 0;
+    WGPUAdapterInfo info;
+    memset(&info, 0, sizeof info);
+    if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success) return 0;
+    int32_t d3d12 = info.backendType == WGPUBackendType_D3D12;
+    wgpuAdapterInfoFreeMembers(info);
+    return d3d12;
+}
+#endif
+
+uint64_t gpuseam_texture_usage_added(gpuseam_state *s, uint64_t usage, int32_t depth_or_stencil) {
+    if (s == NULL || !depth_or_stencil) return 0;
+    if ((usage & WGPUTextureUsage_RenderAttachment) == 0) return 0;
+    if ((usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_TransientAttachment)) != 0) return 0;
+    return atomic_load_explicit(&s->depth_binding, memory_order_relaxed) != 0 ? (uint64_t)WGPUTextureUsage_TextureBinding : 0;
+}
+
 // ---- a device that can no longer take work ---------------------------------------------------------------------------
 
 #ifndef __EMSCRIPTEN__
@@ -934,6 +963,8 @@ gpuseam_device_request *gpuseam_adapter_request_device(WGPUInstance instance, WG
     r->errors->print = print_errors != 0;
 #ifdef __EMSCRIPTEN__
     gpuseam_state_hold(r->errors);   // the lost callback's, released when it fires
+#else
+    atomic_store_explicit(&r->errors->depth_binding, loses_read_only_depth(adapter), memory_order_relaxed);
 #endif
     atomic_init(&r->state, GPUSEAM_PENDING);
     if (instance != NULL) wgpuInstanceAddRef(instance);

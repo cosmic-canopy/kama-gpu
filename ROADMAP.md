@@ -11,7 +11,7 @@ in the git log.
 > **`GPU-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: GPU-21**
+**Next id: GPU-22**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -47,4 +47,5 @@ records through a compute scatter. The next row below that it pulls moves up her
 | GPU-10 | **wgpu-native's own extensions** (`wgpu.h`), as `@kama/graphics`' design pass decided: native features offered as device features, and ray tracing and mesh shaders through wgpu-native PR #630, pinned until it merges | [detail](ROADMAP_DETAIL.md#extensions) |
 | GPU-17 | **A texture format's capabilities natively**: the sample counts an adapter takes for a format beyond WebGPU's 1 and 4, which wgpu-native v29's C API cannot ask, for `@kama/graphics`' 8x MSAA (its GFX-19) | [detail](ROADMAP_DETAIL.md#format-capabilities) |
 | GPU-11 | **A surface on every platform**: X11, Wayland and Cocoa through `@kama/window`'s native handles, and Android's window | [detail](ROADMAP_DETAIL.md#platforms) |
+| GPU-21 | **wgpu-native on wgpu 30 or later**, once released (its PR #630): the pin moved, and the TextureBinding the package adds under a depth texture on Direct3D 12 retired with it ([AGENTS.gpu.md](AGENTS.gpu.md) item 13) | [detail](ROADMAP_DETAIL.md#wgpu-30) |
 | GPU-12 | **The first publish**: `tests/` green on every target the package claims, the web included, the stopgaps gone, and `@kama/window` published first | [detail](ROADMAP_DETAIL.md#publish) |

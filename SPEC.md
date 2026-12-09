@@ -259,7 +259,10 @@ The sets:
 - **`texture.width()`, `height()`, `depthOrArrayLayers()`, `mipLevelCount()`, `sampleCount()`, `dimension()`,
   `format()` and `usage()`:** WebGPU's `GPUTexture` attributes, as the backend holds them, whether or not it took the
   texture. `format()` is `None` only for a format webgpu.h names none for, on a texture made elsewhere. A texture the
-  package refused answers its substitute's: 0 wide, 2D, in RGBA8Unorm.
+  package refused answers its substitute's: 0 wide, 2D, in RGBA8Unorm. `usage()` is the usage asked for, a copy's too:
+  natively on Direct3D 12 below wgpu-native 30 the package makes a depth or stencil texture made for rendering with
+  TextureBinding as well, which its read-only attachment needs there, and a view made with no usage takes the asked
+  one, so binding it to a shader is refused as WebGPU refuses it ([AGENTS.gpu.md](AGENTS.gpu.md) item 13).
 - **`texture.createView(descriptor:)`,** from a `TextureViewDescriptor`, WebGPU's `GPUTextureViewDescriptor`.
   - `TextureViewDescriptor.make()` is a view of the whole texture, in its own format and usage, with WebGPU's default
     dimension for it. Its parts:

@@ -68,7 +68,7 @@ import {
     gpu::native::requestDeviceOf, gpu::native::deviceRequestPoll, gpu::native::deviceRequestConsumed,
     gpu::native::deviceRequestTakeDevice, gpu::native::deviceRequestMessage, gpu::native::deviceRequestDrop,
     gpu::native::mapAsync, gpu::native::mapPoll, gpu::native::mapMessage, gpu::native::mapDrop, gpu::native::mapBytes,
-    gpu::native::stateKeep, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass, gpu::native::quietBegin, gpu::native::quietEnd,
+    gpu::native::stateKeep, gpu::native::textureUsageAdded, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass, gpu::native::quietBegin, gpu::native::quietEnd,
     gpu::native::samplerAddRef, gpu::native::samplerRelease, gpu::native::deviceCreateSampler,
     gpu::native::WGPUSamplerDescriptor, gpu::native::WGPUAddressMode, gpu::native::WGPUFilterMode,
     gpu::native::WGPUMipmapFilterMode, gpu::native::WGPUCompareFunction,
@@ -1207,6 +1207,10 @@ type resource Device implements Copyable<This>(bare: give) {
         d.label = labelOf(text: descriptor.labelled);
         d.usage = descriptor.uses.bits();
         d.dimension = textureDimensionValue(d: descriptor.dim);
+        // natively on Direct3D 12 below wgpu-native 30, TextureBinding under a depth or stencil texture's own usage, which
+        // its read-only attachment needs (AGENTS.gpu.md item 13); its usage and its views' are the asked one all the same
+        int32 depthOrStencil = hasDepth(format: descriptor.form) || hasStencil(format: descriptor.form) ? 1 : 0;
+        uint64 added = textureUsageAdded(state: this.hold.raw(), usage: d.usage, depth_or_stencil: depthOrStencil);
         d.size.width = descriptor.wide;
         d.size.height = descriptor.high;
         d.size.depthOrArrayLayers = descriptor.layers;
@@ -1216,8 +1220,9 @@ type resource Device implements Copyable<This>(bare: give) {
         d.viewFormatCount = cast<usize>(views.length());
         d.viewFormats = views.length() > 0 ? cast<UnsafePtr>(views.dataPtr()) : null;
         if (refused.isEmpty()) {
+            d.usage = d.usage | added;
             return Texture.fromDevice(raw: deviceCreateTexture(device: this.handle, descriptor: cast<UnsafePtr>(addr(of: d))),
-                                      block: this.hold.raw(), device: this.handle);
+                                      block: this.hold.raw(), device: this.handle, added: added);
         }
         // the handle handed back is invalid: an empty 2D RGBA8Unorm texture with no view formats, which WebGPU refuses,
         // its error dropped
@@ -1234,7 +1239,7 @@ type resource Device implements Copyable<This>(bare: give) {
         quietBegin(device: this.handle);
         UnsafePtr raw = deviceCreateTexture(device: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
         quietEnd(device: this.handle);
-        return Texture.fromDevice(raw: raw, block: this.hold.raw(), device: this.handle);
+        return Texture.fromDevice(raw: raw, block: this.hold.raw(), device: this.handle, added: 0);
     }
 
     // A shader module from WGSL (WebGPU's `createShaderModule`). It is handed back at once, as WebGPU's is: an error in
@@ -1875,6 +1880,7 @@ type resource Texture implements Copyable<This>(bare: give) {
     UnsafePtr handle;
     UnsafePtr device = null;              // a reference on its device, which carries the package's refusals; null adopted
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+    uint64 added = 0;                     // the usage the package added under the asked one (AGENTS.gpu.md item 13)
 
     friend Device::createTexture[fromDevice];
     friend SurfaceTexture::texture[fromDevice];
@@ -1882,8 +1888,9 @@ type resource Texture implements Copyable<This>(bare: give) {
     // One made elsewhere; it takes over one reference, and holds no device state. A view the package refuses of it is
     // refused unreported, since it has no device to report through.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, uint64 added) {
         this.handle = raw;
+        this.added = added;
         this.device = device;
         if (device != null) { deviceAddRef(device: device); }
         this.hold = StateHold.make(block: block);
@@ -1894,6 +1901,7 @@ type resource Texture implements Copyable<This>(bare: give) {
         this.device = source.device;
         if (this.device != null) { deviceAddRef(device: this.device); }
         this.hold = copy source.hold;
+        this.added = source.added;
     }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
 
@@ -1914,7 +1922,10 @@ type resource Texture implements Copyable<This>(bare: give) {
         d.baseArrayLayer = descriptor.baseLayer;
         d.arrayLayerCount = descriptor.layersGiven ? countOf(n: descriptor.layerTotal) : ARRAY_LAYER_COUNT_UNDEFINED;
         d.aspect = aspectValue(a: descriptor.part);
-        uint64 viewUsage = match (descriptor.uses) { case Some(value: u): u.bits(); case None: 0; };
+        // with no usage given, WebGPU's view takes its texture's: the asked one, so a usage the package added under it is
+        // refused as WebGPU refuses it (wgpu checks a bound view's own usage)
+        uint64 asked = this.added != 0 ? this.usage().bits() : 0;
+        uint64 viewUsage = match (descriptor.uses) { case Some(value: u): u.bits(); case None: asked; };
         d.usage = viewUsage;
         int32 seen = d.format != 0 ? d.format : textureGetFormat(texture: this.handle);
 
@@ -1972,7 +1983,10 @@ type resource Texture implements Copyable<This>(bare: give) {
     public unsafe const fn Optional<TextureFormat> format() {
         return TextureFormat::fromValue(value: textureGetFormat(texture: this.handle));
     }
-    public unsafe const fn TextureUsage usage() { return TextureUsage.fromBits(bits: textureGetUsage(texture: this.handle)); }
+    // The usage asked for: what the package added under it, natively on Direct3D 12 below wgpu-native 30, is not reported.
+    public unsafe const fn TextureUsage usage() {
+        return TextureUsage.fromBits(bits: textureGetUsage(texture: this.handle) & ~this.added);
+    }
 
     unsafe ~Texture() {
         if (this.handle != null) { textureRelease(texture: this.handle); }
@@ -4880,7 +4894,7 @@ type resource SurfaceTexture {
     // The frame's texture itself, to copy from when the configured usage allows it.
     public unsafe fn Texture texture() {
         textureAddRef(texture: this.image);
-        return Texture.fromDevice(raw: this.image, block: this.hold.raw(), device: this.device);
+        return Texture.fromDevice(raw: this.image, block: this.hold.raw(), device: this.device, added: 0);
     }
 
     // Show the frame; it is spent, and its texture released after the present. Once the window is closed it is dropped

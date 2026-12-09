@@ -556,6 +556,111 @@ static void abort_compute_pipeline_async(void) {
     did_not_abort("creating a compute pipeline asynchronously aborts");
 }
 
+// The read-only depth that loses a Direct3D 12 device (AGENTS.gpu.md item 13's stopgap; wgpu #9346, first in wgpu 30.0.0):
+// pass 1 clears a Depth32Float texture to 0.5 and stores it, pass 2 draws a triangle at 0.25 through a less test and a
+// read-only depth attachment. wgpu 29 puts the texture in a shader-resource state Direct3D 12 refuses for one made
+// without TextureBinding, so on a texture made for rendering alone the device is lost at the encoder's finish, and with
+// TextureBinding as well it is not. The package adds TextureBinding natively on Direct3D 12 while wgpu-native is below 30
+// (gpuseam_texture_usage_added), so this holds both halves on the wgpu-native it runs: from 30 the first device must keep
+// working, and a fact red here says the version the package checks is wrong. Skipped where there is no Direct3D 12.
+static void read_only_pass(WGPUDevice d, WGPUTextureUsage depth_usage) {
+    WGPUShaderModule m = wgsl_module(d,
+        "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n"
+        "  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
+        "  return vec4f(p[i], 0.25, 1.0); }\n"
+        "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.25, 1.0); }\n", "read-only depth");
+    WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
+    ct.format = WGPUTextureFormat_RGBA8Unorm;
+    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+    fs.module = m; fs.entryPoint.data = "fs"; fs.entryPoint.length = 2; fs.targetCount = 1; fs.targets = &ct;
+    WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
+    ds.format = WGPUTextureFormat_Depth32Float;
+    ds.depthWriteEnabled = WGPUOptionalBool_False;
+    ds.depthCompare = WGPUCompareFunction_Less;
+    WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pd.vertex.module = m; pd.vertex.entryPoint.data = "vs"; pd.vertex.entryPoint.length = 2;
+    pd.fragment = &fs; pd.depthStencil = &ds;
+    WGPURenderPipeline pipe = wgpuDeviceCreateRenderPipeline(d, &pd);
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.size.width = 4; td.size.height = 4; td.size.depthOrArrayLayers = 1;
+    td.format = WGPUTextureFormat_RGBA8Unorm; td.usage = WGPUTextureUsage_RenderAttachment;
+    WGPUTexture color = wgpuDeviceCreateTexture(d, &td);
+    td.format = WGPUTextureFormat_Depth32Float; td.usage = depth_usage;
+    WGPUTexture depth = wgpuDeviceCreateTexture(d, &td);
+    WGPUTextureView cv = wgpuTextureCreateView(color, NULL);
+    WGPUTextureView dv = wgpuTextureCreateView(depth, NULL);
+    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(d, NULL);
+    WGPURenderPassDepthStencilAttachment da = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    da.view = dv; da.depthLoadOp = WGPULoadOp_Clear; da.depthStoreOp = WGPUStoreOp_Store; da.depthClearValue = 0.5f;
+    WGPURenderPassDescriptor rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rp.depthStencilAttachment = &da;
+    WGPURenderPassEncoder p = wgpuCommandEncoderBeginRenderPass(e, &rp);
+    wgpuRenderPassEncoderEnd(p);
+    wgpuRenderPassEncoderRelease(p);
+    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view = cv; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
+    WGPURenderPassDepthStencilAttachment ro = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    ro.view = dv; ro.depthReadOnly = 1;
+    rp.colorAttachmentCount = 1; rp.colorAttachments = &ca; rp.depthStencilAttachment = &ro;
+    p = wgpuCommandEncoderBeginRenderPass(e, &rp);
+    wgpuRenderPassEncoderSetPipeline(p, pipe);
+    wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(p);
+    wgpuRenderPassEncoderRelease(p);
+    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(e, NULL);
+    // what the seam asks before a submit (takes_work): an encoder made on a lost device reports the loss
+    WGPUCommandEncoder after = wgpuDeviceCreateCommandEncoder(d, NULL);
+    events();
+    wgpuCommandEncoderRelease(after);
+    wgpuCommandBufferRelease(cb);
+    wgpuCommandEncoderRelease(e);
+    wgpuTextureViewRelease(dv);
+    wgpuTextureViewRelease(cv);
+    wgpuTextureRelease(depth);
+    wgpuTextureRelease(color);
+    wgpuRenderPipelineRelease(pipe);
+    wgpuShaderModuleRelease(m);
+}
+
+static void read_only_depth(void) {
+    WGPUInstanceExtras ex;
+    memset(&ex, 0, sizeof ex);
+    ex.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
+    ex.backends = WGPUInstanceBackend_DX12;
+    WGPUInstanceDescriptor id;
+    memset(&id, 0, sizeof id);
+    id.nextInChain = &ex.chain;
+    g_instance = wgpuCreateInstance(&id);
+    g_adapter = NULL;
+    if (g_instance != NULL) {
+        WGPURequestAdapterOptions ao;
+        memset(&ao, 0, sizeof ao);
+        WGPURequestAdapterCallbackInfo aci;
+        memset(&aci, 0, sizeof aci);
+        aci.mode = WGPUCallbackMode_AllowSpontaneous;
+        aci.callback = on_adapter;
+        wgpuInstanceRequestAdapter(g_instance, &ao, aci);
+        for (int i = 0; i < 100 && g_adapter == NULL; i++) events();
+    }
+    if (g_adapter == NULL) { printf("skip no Direct3D 12 adapter\n"); exit(77); }
+    uint32_t version = wgpuGetVersion();
+    int below30 = (version >> 24) < 30;
+    WGPUDevice bare = device_for(&g_a, 1);
+    read_only_pass(bare, WGPUTextureUsage_RenderAttachment);
+    int lost = g_a.lost > 0;
+    if (below30) {
+        fact(lost, "on Direct3D 12 below wgpu-native 30, a read-only depth on a texture made for rendering alone loses the device",
+             "the device kept working: wgpu #9346 is in this wgpu-native, so the package's added TextureBinding can go");
+    } else {
+        fact(!lost, "from wgpu-native 30, a read-only depth on a texture made for rendering alone keeps the device on Direct3D 12",
+             "the device was lost: wgpu #9346 is not in this wgpu-native, so the package must add TextureBinding here too");
+    }
+    WGPUDevice bound = device_for(&g_b, 1);
+    read_only_pass(bound, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding);
+    fact(g_b.lost == 0 && g_b.count == 0, "on Direct3D 12, a read-only depth on a texture made with TextureBinding as well keeps the device",
+         g_b.count > 0 ? g_words : "the device was lost");
+}
+
 // ---- the program ---------------------------------------------------------------------------------------------------
 
 typedef struct { const char *name; void (*run)(void); } entry;
@@ -580,6 +685,7 @@ static const entry CASES[] = {
     { "abort-compilationinfo", abort_compilation_info },
     { "abort-pipelineasync", abort_render_pipeline_async },
     { "abort-computepipelineasync", abort_compute_pipeline_async },
+    { "rodepth", read_only_depth },
 };
 
 int main(int argc, char **argv) {

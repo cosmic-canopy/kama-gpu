@@ -26,9 +26,15 @@ int64_t gputests_heap_in_use(void) { return -1; }
 #if defined(__EMSCRIPTEN__)
 int64_t gputests_command_buffers_kept(void *instance) { (void)instance; return -1; }
 int64_t gputests_private_bytes(void) { return -1; }
+#include <webgpu/webgpu.h>
+int32_t gputests_wgpu_native_major(void) { return -1; }
+uint64_t gputests_texture_usage(void *texture) { return wgpuTextureGetUsage((WGPUTexture)texture); }
 #else
 #include <string.h>
 #include <webgpu/wgpu.h>
+
+int32_t gputests_wgpu_native_major(void) { return (int32_t)(wgpuGetVersion() >> 24); }
+uint64_t gputests_texture_usage(void *texture) { return wgpuTextureGetUsage((WGPUTexture)texture); }
 
 int64_t gputests_command_buffers_kept(void *instance) {
     if (instance == NULL) return -1;
