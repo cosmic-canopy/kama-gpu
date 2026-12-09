@@ -1999,7 +1999,11 @@ Off Win32 natively a window has no native handle until `@kama/window`'s WIN-12, 
 until GPU-11: the tests and both examples hold that there, and GPU-11 turns the holds red. The case holding that an
 adapter asked for without `forceFallbackAdapter` is not the fallback one is judged by the adapters the machine offers
 (`gputests_hardware_adapters`): where each is a CPU's, as a hosted runner's llvmpipe is, it holds that the request is
-answered by one. Every failure is a FAIL line (`must`, `logged`, `buildFailed`), and each is an annotation carrying the
-output after it (`.github/annotate.awk`, kyoten's). A bump is a commit of its
+answered by one. In a browser, Firefox's fallback adapter is WARP, Direct3D 12's, so off Windows it offers none, as Metal
+offers none natively (on macOS's runner `requestAdapter({forceFallbackAdapter: true})` answers null): its leg passes
+`--no-fallback-adapter` there alone (`legDifferences`). Every failure is a FAIL line (`must`, `logged`, `buildFailed`),
+and each is an annotation carrying the output after it (`.github/annotate.awk`, kyoten's). A line is looked for in a
+log by reading the file itself (`hasLine`), never through a pipe into `grep -q`: that stops at its first match and cuts
+the writer off, which `pipefail` read as a failure on macOS's runner once a log outgrew the pipe. A bump is a commit of its
 own, made with the gate green on the new compiler, that moves the pin and raises every manifest's `"kama"` minimum to it
 (kyoten's web-and-native.md § Decided, 2026-12-08).

@@ -76,6 +76,10 @@ gateCase() {
     if [ "$got" = "$want" ]; then echo "ok   gate: $name"
     else echo "FAIL gate: $name: said '$got', where '$want'"; failed=1; fi
 }
+# Whether a log holds a line, as written or ending in a carriage return (Windows' programs print one), read from the file
+# itself: through a pipe, `grep -q` stops at its first match and the writer is cut off, which pipefail reads as a failure
+# where the log outgrows the pipe (macOS's runner; kyoten's KYR-13).
+hasLine() { grep -qxF -e "$2" -e "$2"$'\r' "$1"; }
 wasm=0
 if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm=1; fi
 # Natively, @kama/window gives only Win32's window a native handle so far (its WIN-12), so elsewhere an example's surface
@@ -84,12 +88,30 @@ onWin32=0
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) onWin32=1 ;; esac
 surfaceRefused() {
     local log="$1" example="$2"
-    if tr -d '\r' < "$log" | grep -qx "$example: no surface for this window on this system"; then
+    if hasLine "$log" "$example: no surface for this window on this system"; then
         echo "ok   off Win32, examples/$example's surface is refused, in its words, until GPU-11"
     else
         echo "FAIL off Win32, examples/$example's surface was not refused as it is until GPU-11: its log is $log"
         failed=1
     fi
+}
+# What a browser's leg differs in, one flag a line, the tests' arguments after `--`, by what the browser is
+# (tools/browsers.mjs kind). Firefox differs from Dawn in five ways its run passes: it has no immediates, so
+# maxImmediateSize is held to 0 (--no-immediates); its WGSL compiler is naga, which gives no warnings
+# (--no-shader-warnings); a buffer of 2^53 - 256 bytes is an OutOfMemory error there (--huge-buffer-out-of-memory); its
+# render pass errors never name the pass (--unnamed-pass-errors); and it takes a depth slice of 2^32 - 2 on a 2D view
+# (--unchecked-depth-slice). Its fallback adapter is WARP, Direct3D 12's, so off Windows it offers none
+# (--no-fallback-adapter), as natively on macOS. The pinned Chrome for Testing runs every case; Edge and an installed
+# Chrome run on their own GPU and offer no fallback adapter.
+legDifferences() {
+    case "$1" in
+        firefox)
+            printf '%s\n' --no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors \
+                --unchecked-depth-slice
+            [ "$onWin32" = 1 ] || echo --no-fallback-adapter ;;
+        chrome-for-testing) ;;
+        *) echo --no-fallback-adapter ;;
+    esac
 }
 # The line a native Windows program prints once when Direct3D 12 compiles its shaders with FXC (AGENTS.gpu.md item 16):
 # never on a leg with DXC, and once on the leg without it.
@@ -158,7 +180,7 @@ bounded() { if command -v timeout >/dev/null 2>&1; then timeout 300 "$@"; else "
 # `--release` fails here rather than passing as the leg it names.
 builtAs() {
     local log="$1" mode="$2" leg="$3"
-    if tr -d '\r' < "$log" | grep -qx "build: $mode"; then
+    if hasLine "$log" "build: $mode"; then
         echo "ok   $leg ran a $mode build"
     else
         echo "FAIL $leg: its program never said \"build: $mode\", so the leg ran another build"
@@ -203,6 +225,30 @@ printf 'clear: 60 frames presented\n' > tests/out/crafted-surface.log
 gateCase "off Win32, an example that made a surface fails the hold, GPU-11's to change" \
     "FAIL off Win32, examples/clear's surface was not refused as it is until GPU-11: its log is tests/out/crafted-surface.log"$'\n'"failed=1" \
     "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
+# A log far past any pipe's size, its build line first, as a run's is: read through a pipe, `grep -q` cut the writer
+# off and pipefail failed the line found (macOS's runner).
+{ echo "build: debug"; head -c 2000000 /dev/zero | tr '\0' x | fold -w 100; } > tests/out/crafted-long.log
+gateCase "a long log's first line is found in it" "ok   crafted ran a debug build"$'\n'"failed=0" \
+    "$(failed=0; builtAs tests/out/crafted-long.log debug crafted; echo "failed=$failed")"
+printf 'build: release\r\n' > tests/out/crafted-cr.log
+gateCase "a line a Windows program ends in a carriage return is found" "ok   crafted ran a release build"$'\n'"failed=0" \
+    "$(failed=0; builtAs tests/out/crafted-cr.log release crafted; echo "failed=$failed")"
+printf 'build: debugger\n' > tests/out/crafted-more.log
+gateCase "a line holding the one wanted and more is not it" \
+    "FAIL crafted: its program never said \"build: debug\", so the leg ran another build"$'\n'"failed=1" \
+    "$(failed=0; builtAs tests/out/crafted-more.log debug crafted; echo "failed=$failed")"
+gateCase "a line the log does not hold is not found" \
+    "FAIL crafted: its program never said \"build: debug\", so the leg ran another build"$'\n'"failed=1" \
+    "$(failed=0; builtAs tests/out/crafted-cr.log debug crafted; echo "failed=$failed")"
+# What each browser's leg differs in (legDifferences, above): Firefox's fallback adapter is WARP, Direct3D 12's, so off
+# Windows it offers none, as Metal offers none natively (measured on macOS's runner: requestAdapter answers null).
+firefoxSays="--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice"
+gateCase "on Windows, Firefox's leg runs the fallback cases, on WARP" "$firefoxSays" \
+    "$(onWin32=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "off Windows, Firefox's leg offers no fallback adapter" "$firefoxSays --no-fallback-adapter" \
+    "$(onWin32=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onWin32=0; legDifferences chrome-for-testing)"
+gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onWin32=1; legDifferences edge)"
 
 step "the roadmap"
 must "tools/check-roadmap.sh" tools/check-roadmap.sh
@@ -537,11 +583,8 @@ else
     if [ -n "$browsers" ]; then
         # Under `kama run` (AGENTS.gpu.md item 11), bounded since it has no time limit of its own: Edge and Chrome as
         # installed, and the pinned Firefox, whose headless page has WebGPU since kama 0.9.940 sets its pref (kyoten's
-        # KY-54, fixed), so every leg runs every case, the printErrors check and the clear. Firefox differs from Dawn in
-        # five ways its run passes: it has no immediates, so maxImmediateSize is held to 0 (--no-immediates); its WGSL
-        # compiler is naga, which gives no warnings (--no-shader-warnings); a buffer of 2^53 - 256 bytes is an OutOfMemory
-        # error there (--huge-buffer-out-of-memory); its render pass errors never name the pass (--unnamed-pass-errors);
-        # and it takes a depth slice of 2^32 - 2 on a 2D view (--unchecked-depth-slice).
+        # KY-54, fixed), so every leg runs every case, the printErrors check and the clear, each leg with the
+        # differences its browser has (legDifferences, above).
         #
         # Chromium offers WebGPU its fallback adapter (GPU-15) only when its command line asks: Edge with
         # --enable-unsafe-webgpu, Chrome with that and --enable-unsafe-swiftshader. The pinned Chrome for Testing is
@@ -558,12 +601,10 @@ else
             while IFS= read -r f; do [ -n "$f" ] && flags+=("$f"); done < <(node tools/browsers.mjs flags "$browser" | tr -d '\r')
             # A leg's differences follow the browser, never its flags: a Chrome for Testing started without the flags
             # that offer the fallback adapter fails its fallback cases rather than skipping them.
-            case "$(node tools/browsers.mjs kind "$browser" | tr -d '\r')" in
-            firefox)
-                differences=(--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice) ;;
-            chrome-for-testing) differences=(); cft=1 ;;
-            *) differences=(--no-fallback-adapter) ;;
-            esac
+            kind="$(node tools/browsers.mjs kind "$browser" | tr -d '\r')"
+            differences=()
+            while IFS= read -r f; do [ -n "$f" ] && differences+=("$f"); done < <(legDifferences "$kind")
+            [ "$kind" = chrome-for-testing ] && cft=1
             for mode in debug release; do
                 flag=""
                 [ "$mode" = release ] && flag="--release"
