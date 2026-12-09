@@ -8,6 +8,11 @@
 // Minimises `hwnd` (minimised 1) or restores it (0) without activating it: 1 when done, -1 off Windows and on the web.
 int32_t gputests_minimise(void *hwnd, int32_t minimised);
 
+// Natively, the adapters `instance` offers that are not a CPU's (wgpuInstanceEnumerateAdapters on its own backends,
+// each `adapterType` read): 0 on a machine whose only adapter runs in software, as a hosted runner's llvmpipe does. -1 on
+// the web, which lists no adapters.
+int32_t gputests_hardware_adapters(void *instance);
+
 // The bytes the C heap holds in use: on the web, where a program's memory is fixed, what a leak would show first; -1
 // natively, where the question is not asked.
 int64_t gputests_heap_in_use(void);

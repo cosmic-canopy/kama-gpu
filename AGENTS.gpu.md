@@ -1989,9 +1989,17 @@ running nothing. It builds the kama `.kama-version` pins, and no other, cached b
 at the commit `.siblings` records (`tools/siblings.sh`, kyoten's: moving it is a commit of this package's); fetches
 wgpu-native by kama's own `tools/fetch-webgpu.sh` at the pin, DXC on Windows by `tools/fetch-dxc.sh`, and emscripten's
 emdawnwebgpu port before the bindings are checked; and draws natively on a software adapter, as wgpu's own CI does:
-Mesa's lavapipe on Linux, WARP on Windows, Metal on macOS's runners. The pinned browsers are fetched by
-`tools/fetch-browsers.sh` (kyoten's), and Edge and Chrome as installed are left out (`KAMA_BROWSERS_INSTALLED=0`), since
-they run on a real GPU, which a hosted runner has none of. On Linux the gate runs under Xvfb, so a window opens. Each
-FAIL line is an annotation carrying the output after it (`.github/annotate.awk`, kyoten's). A bump is a commit of its
+Mesa's lavapipe on Linux, WARP on Windows, Metal on macOS's runners. The browser legs run on macOS's runner alone, as
+kyoten's do (its web-and-native.md § Decided, 2026-12-08, question 14): `KAMA_BROWSER_LEGS`, read by `tools/browsers.mjs`,
+is `1` there, failing a leg the gate would skip, and `0` on Linux and Windows, leaving each out with a skip line; unset, a
+machine runs the browsers it has. There the pinned browsers are fetched by `tools/fetch-browsers.sh` (kyoten's), into
+the folder `tools/browsers.mjs dir` names, and Edge and Chrome as installed are left out (`KAMA_BROWSERS_INSTALLED=0`),
+since they run on a real GPU, which a hosted runner has none of. On Linux the gate runs under Xvfb, so a window opens.
+Off Win32 natively a window has no native handle until `@kama/window`'s WIN-12, so its surface is refused, in its words,
+until GPU-11: the tests and both examples hold that there, and GPU-11 turns the holds red. The case holding that an
+adapter asked for without `forceFallbackAdapter` is not the fallback one is judged by the adapters the machine offers
+(`gputests_hardware_adapters`): where each is a CPU's, as a hosted runner's llvmpipe is, it holds that the request is
+answered by one. Every failure is a FAIL line (`must`, `logged`, `buildFailed`), and each is an annotation carrying the
+output after it (`.github/annotate.awk`, kyoten's). A bump is a commit of its
 own, made with the gate green on the new compiler, that moves the pin and raises every manifest's `"kama"` minimum to it
 (kyoten's web-and-native.md § Decided, 2026-12-08).

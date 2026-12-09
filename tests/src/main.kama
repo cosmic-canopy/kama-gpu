@@ -1455,7 +1455,21 @@ type resource SurfaceRun {
         Result<Surface, GpuError> onWindow = Surface.make(instance: inst, window: win);
         Surface s = match (give onWindow) {
             case Ok(value: x): give x;
-            case Err(error: e): { string why = e.message(); t.verdict(name: "a surface on the window", why: why); this.stage = 9; return; }
+            case Err(error: e): {
+                string why = e.message();
+                if (noSurfaceYet()) {
+                    // Natively @kama/window gives only Win32's window a native handle so far, so elsewhere the surface is
+                    // refused in words: X11's, Wayland's and Cocoa's come with its WIN-12 and GPU-11, which make it there,
+                    // and the surface cases after it run.
+                    t.verdict(name: "off Win32, a window gets no surface yet (GPU-11), refused in words",
+                              why: why == "no surface for this window on this system" ? "" : "refused as `${why}`");
+                    println(s: "skip the surface cases after it: no surface off Win32 until GPU-11");
+                } else {
+                    t.verdict(name: "a surface on the window", why: why);
+                }
+                this.stage = 9;
+                return;
+            }
         };
         this.early = Optional::Some(value: copy s);
         this.adapterRequest = Optional::Some(value: inst.requestAdapter(options: AdapterOptions.withSurface(surface: s,
@@ -1614,6 +1628,15 @@ type resource SurfaceRun {
         this.stage = 9;
     }
 }
+
+// Natively off Win32, where @kama/window gives a window no native handle yet (its WIN-12), so no surface is made on it
+// until GPU-11. Never on the web, whose canvas has its own.
+@compileFor(OS_WINDOWS)
+fn bool noSurfaceYet() { return false; }
+@compileFor(ARCH_WASM32)
+fn bool noSurfaceYet() { return false; }
+@compileFor(!OS_WINDOWS, !ARCH_WASM32)
+fn bool noSurfaceYet() { return true; }
 
 @compileFor(ARCH_WASM32)
 fn bool noDisplay() { return false; }

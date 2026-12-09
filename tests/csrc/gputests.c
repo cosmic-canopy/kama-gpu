@@ -71,25 +71,33 @@ int64_t gputests_private_bytes(void) {
 
 #if defined(__EMSCRIPTEN__)
 int32_t gputests_opengl_adapters(void *instance) { (void)instance; return -1; }
+int32_t gputests_hardware_adapters(void *instance) { (void)instance; return -1; }
 #else
-int32_t gputests_opengl_adapters(void *instance) {
+// The adapters `instance` offers on its own backends that `counts` says yes to, each by its info; -1 with no instance.
+static int32_t adapters_where(void *instance, int (*counts)(const WGPUAdapterInfo *info)) {
     if (instance == NULL) return -1;
     size_t n = wgpuInstanceEnumerateAdapters((WGPUInstance)instance, NULL, NULL);
     if (n == 0) return 0;
     WGPUAdapter *adapters = (WGPUAdapter *)calloc(n, sizeof(WGPUAdapter));
     if (adapters == NULL) return -1;
     wgpuInstanceEnumerateAdapters((WGPUInstance)instance, NULL, adapters);
-    int32_t gl = 0;
+    int32_t counted = 0;
     for (size_t i = 0; i < n; i++) {
         WGPUAdapterInfo info;
         memset(&info, 0, sizeof info);
         if (wgpuAdapterGetInfo(adapters[i], &info) == WGPUStatus_Success) {
-            if (info.backendType == WGPUBackendType_OpenGL || info.backendType == WGPUBackendType_OpenGLES) gl++;
+            if (counts(&info)) counted++;
             wgpuAdapterInfoFreeMembers(info);
         }
         wgpuAdapterRelease(adapters[i]);
     }
     free(adapters);
-    return gl;
+    return counted;
 }
+static int on_opengl(const WGPUAdapterInfo *info) {
+    return info->backendType == WGPUBackendType_OpenGL || info->backendType == WGPUBackendType_OpenGLES;
+}
+static int not_cpu(const WGPUAdapterInfo *info) { return info->adapterType != WGPUAdapterType_CPU; }
+int32_t gputests_opengl_adapters(void *instance) { return adapters_where(instance, on_opengl); }
+int32_t gputests_hardware_adapters(void *instance) { return adapters_where(instance, not_cpu); }
 #endif

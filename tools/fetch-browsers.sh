@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # tools/fetch-browsers.sh — the pinned browsers the gate's browser legs run in, fetched for this machine's platform
-# into $KAMA_BROWSERS, else ~/browsers, as tools/browsers.mjs finds them: Chrome for Testing and Firefox at the
-# versions below, never auto-updated, so a red run can be reproduced. From kyoten's tools/fetch-browsers.sh, since each
-# package keeps its own. CI runs it (kyoten's web-and-native.md § Decided, 2026-12-08); on a machine it makes the
-# folders ~/browsers/README.md describes. A version already there is left as it is.
+# into the folder tools/browsers.mjs reads them from ($KAMA_BROWSERS, else ~/browsers, the home node finds, which under
+# msys2 is the Windows profile's): Chrome for Testing and Firefox at the versions below, never auto-updated, so a red
+# run can be reproduced. From kyoten's tools/fetch-browsers.sh, since each package keeps its own. CI runs it (kyoten's
+# web-and-native.md § Decided, 2026-12-08); on a machine it makes the folders ~/browsers/README.md describes. A version
+# already there is left as it is.
 #
 #   tools/fetch-browsers.sh
+#   tools/fetch-browsers.sh --dir   # the folder it fills, fetching nothing
 set -euo pipefail
 
 CHROME=157.0.8103.50
 FIREFOX=160.0
 
-DIR="${KAMA_BROWSERS:-$HOME/browsers}"
 fail() { echo "fetch-browsers: $1" >&2; exit 1; }
+# The folder tools/browsers.mjs reads ($KAMA_BROWSERS, else `browsers` in the home node finds), asked of it, so the two
+# never differ: under msys2, $HOME is msys2's own, where browsers.mjs never looks.
+command -v node > /dev/null 2>&1 || fail "no node on PATH: it finds the folder tools/browsers.mjs reads, and runs it"
+DIR="$(node "$(dirname "$0")/browsers.mjs" dir | tr -d '\r')"
+[ -n "$DIR" ] || fail "tools/browsers.mjs named no folder"
+if command -v cygpath > /dev/null 2>&1; then DIR="$(cygpath -u "$DIR")"; fi
+if [ "${1:-}" = --dir ]; then echo "$DIR"; exit 0; fi
 case "$(uname -s)" in
     Linux) cft=linux64; ff=linux-x86_64/en-US/firefox-$FIREFOX.tar.xz ;;
     Darwin) cft=mac-arm64; ff="mac/en-US/Firefox $FIREFOX.dmg" ;;

@@ -5,11 +5,17 @@
 //                                            # the newest Chrome for Testing pinned under $KAMA_BROWSERS (~/browsers)
 //   node tools/browsers.mjs flags <browser>  # the `kama run` options that browser takes, one a line (none for most)
 //   node tools/browsers.mjs kind <browser>   # firefox, chrome-for-testing, edge or chrome: which leg it runs
+//   node tools/browsers.mjs dir              # the folder the pinned browsers are read from, which
+//                                            # tools/fetch-browsers.sh fills
 //
 // $KAMA_BROWSER alone when it is set. $KAMA_BROWSERS_INSTALLED=0 leaves Edge and Chrome as installed out: they run as a
 // player's, on a real GPU, which a hosted runner has none of (kyoten's web-and-native.md § Decided, 2026-12-08), so CI
-// runs the pinned ones alone. Exit 3 when the list is empty. The pinned browsers are never auto-updated, so a red run
-// can be reproduced; what each is, and how it was verified, is in that folder's README.md.
+// runs the pinned ones alone. Exit 3 when the list is empty. $KAMA_BROWSER_LEGS says whether the browser legs run at
+// all, CI's runners differing (kyoten's web-and-native.md § Decided, 2026-12-08, question 14): 0 leaves every one out,
+// `run` naming none, exit 4, whatever is pinned or named; 1 holds them to run, exit 5 when the list is empty; unset, a
+// machine runs what it has; any other value is refused, exit 2, so a typo never reads as unset. As kyoten's
+// tools/browsers.mjs. The pinned browsers are never auto-updated, so a red run can be reproduced; what each is, and how
+// it was verified, is in that folder's README.md.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,9 +31,24 @@ function newer(a, b) {
     return 0;
 }
 
+// The folder the pinned browsers are read from: $KAMA_BROWSERS, else `browsers` in the user's home as node finds it,
+// which under msys2 is the Windows profile's, not msys2's $HOME.
+export function pinnedDir() {
+    return process.env.KAMA_BROWSERS || path.join(os.homedir(), 'browsers');
+}
+
+// What $KAMA_BROWSER_LEGS asks of the browser legs: 'none', 'required', or 'any' when it is unset. Throws on another value.
+export function browserLegs() {
+    const legs = process.env.KAMA_BROWSER_LEGS;
+    if (legs === undefined || legs === '') return 'any';
+    if (legs === '0') return 'none';
+    if (legs === '1') return 'required';
+    throw new Error(`KAMA_BROWSER_LEGS is '${legs}', where 0, 1 or unset`);
+}
+
 // The newest `<prefix>-<version>` folder under the pinned directory that holds `inner`.
 function newestPinned(prefix, inner) {
-    const dir = process.env.KAMA_BROWSERS || path.join(os.homedir(), 'browsers');
+    const dir = pinnedDir();
     if (!fs.existsSync(dir)) return [];
     const re = new RegExp('^' + prefix + '-(\\d+(?:\\.\\d+)+)$');
     const found = fs.readdirSync(dir)
@@ -122,14 +143,30 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
         console.log(kind(process.argv[3]));
         process.exit(0);
     }
+    if (which === 'dir') {
+        console.log(pinnedDir());
+        process.exit(0);
+    }
     if (which !== 'run') {
-        console.error('usage: node tools/browsers.mjs run | flags <browser> | kind <browser>');
+        console.error('usage: node tools/browsers.mjs run | flags <browser> | kind <browser> | dir');
         process.exit(2);
+    }
+    let legs;
+    try {
+        legs = browserLegs();
+    } catch (e) {
+        console.error(`browsers: ${e.message}`);
+        process.exit(2);
+    }
+    if (legs === 'none') {
+        console.error('browsers: none for run, KAMA_BROWSER_LEGS=0 leaving the browser legs out');
+        process.exit(4);
     }
     const list = runBrowsers();
     if (!list.length) {
-        console.error('browsers: none for run (pin one under ~/browsers, or set KAMA_BROWSER)');
-        process.exit(3);
+        console.error('browsers: none for run (pin one under ~/browsers, or set KAMA_BROWSER)' +
+            (legs === 'required' ? ', where KAMA_BROWSER_LEGS=1 holds the browser legs to run' : ''));
+        process.exit(legs === 'required' ? 5 : 3);
     }
     for (const b of list) console.log(b);
 }

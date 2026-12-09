@@ -29,7 +29,7 @@ import {
     gpu::TextureUsage, gpu::CompareFunction, gpu::ShaderModuleDescriptor, gpu::ShaderModule,
     gpu::DepthStencilState, gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState, gpu::Layout,
     gpu::RenderPipelineDescriptor, gpu::RenderPipeline,
-    Verdicts, readOptions,
+    Verdicts, readOptions, hardwareAdapters,
 };
 export { FallbackRun, sameInfo };
 
@@ -195,8 +195,19 @@ type resource FallbackRun {
             case Ready(adapter: a): {
                 AdapterInfo info = a.info();
                 string said = described(a: a);
-                this.found.add(name: "an adapter asked for without forceFallbackAdapter is not the fallback one here (its kind is not CPU)",
-                               why: isCpu(k: info.kind()) ? "it is: " + said : "");
+                // Judged by the adapters this machine offers, natively, never by its name: where each runs in software,
+                // as a hosted runner's llvmpipe does, a request without the setter is answered by one of them.
+                int32 offered = match (this.instance) {
+                    case Some(value: inst): hardwareAdapters(instance: inst.raw());
+                    case None: -1;
+                };
+                if (offered == 0) {
+                    this.found.add(name: "with no adapter here but a CPU's, one asked for without forceFallbackAdapter is a CPU's",
+                                   why: isCpu(k: info.kind()) ? "" : "it is not: " + said);
+                } else {
+                    this.found.add(name: "an adapter asked for without forceFallbackAdapter is not the fallback one here (its kind is not CPU)",
+                                   why: isCpu(k: info.kind()) ? "it is: " + said : "");
+                }
             }
             case Failed(error: e): {
                 bool unavailable = match (e) { case NoAdapter(words: w): true; case _: false; };

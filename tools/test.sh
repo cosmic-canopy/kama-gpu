@@ -11,8 +11,10 @@
 # It needs what tools/check-bindings.sh needs: kama, and wgpu-native's SDK at $KAMA_WGPU_DIR (default
 # third_party/wgpu/<platform>). The web leg is built when `emcc` is on PATH and run, headless, under
 # `kama run --target WASM` in every browser tools/browsers.mjs finds (AGENTS.gpu.md item 11): Edge and Chrome as
-# installed, the pinned Firefox and the pinned Chrome for Testing (KAMA_BROWSER names one). Each part is skipped, and says
-# so, without what it needs.
+# installed, the pinned Firefox and the pinned Chrome for Testing (KAMA_BROWSER names one). KAMA_BROWSER_LEGS=0 leaves
+# the browser runs out, saying so, and =1 fails one it would skip, as CI's runners differ (kyoten's web-and-native.md
+# § Decided, 2026-12-08, question 14). Each part is skipped, and says so, without what it needs. Every failure is a
+# FAIL line.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,6 +48,49 @@ esac
 
 failed=0
 step() { echo; echo "== $*"; }
+# Every failure the gate meets is a FAIL line, which CI annotates as it is printed (.github/annotate.awk): kama's own
+# errors, a build's log and a program's crash print none. `must` runs a command the gate holds to pass and names it
+# when it does not; `logged` does that for a program whose output the gate reads after, printing it as it comes and
+# keeping it in a log; `quiet` drops a command's output but not must's FAIL line; `buildFailed` shows a failed build's
+# last lines, then names it. From kyoten's tools/test.sh.
+must() {
+    local what="$1"; shift
+    "$@" && return 0
+    echo "FAIL $what: exit $?"
+    failed=1
+}
+logged() {
+    local what="$1" log="$2" status=0; shift 2
+    "$@" 2>&1 | tee "$log" || status="${PIPESTATUS[0]}"
+    if [ "$status" != 0 ]; then echo "FAIL $what: exit $status"; failed=1; fi
+}
+quiet() { "$@" > /dev/null; }
+buildFailed() {
+    local what="$1" log="$2"
+    tail -n 20 "$log"
+    echo "FAIL $what did not build: its log is $log"
+    failed=1
+}
+gateCase() {
+    local name="$1" want="$2" got="$3"
+    if [ "$got" = "$want" ]; then echo "ok   gate: $name"
+    else echo "FAIL gate: $name: said '$got', where '$want'"; failed=1; fi
+}
+wasm=0
+if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm=1; fi
+# Natively, @kama/window gives only Win32's window a native handle so far (its WIN-12), so elsewhere an example's surface
+# is refused, in its own words, until GPU-11: held there, so GPU-11 turns the hold red and the example runs.
+onWin32=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) onWin32=1 ;; esac
+surfaceRefused() {
+    local log="$1" example="$2"
+    if tr -d '\r' < "$log" | grep -qx "$example: no surface for this window on this system"; then
+        echo "ok   off Win32, examples/$example's surface is refused, in its words, until GPU-11"
+    else
+        echo "FAIL off Win32, examples/$example's surface was not refused as it is until GPU-11: its log is $log"
+        failed=1
+    fi
+}
 # The line a native Windows program prints once when Direct3D 12 compiles its shaders with FXC (AGENTS.gpu.md item 16):
 # never on a leg with DXC, and once on the leg without it.
 FXC_LINE='^@kama/gpu: Direct3D 12 compiles this program.s shaders with FXC'
@@ -132,8 +177,35 @@ closured() {
     fi
 }
 
+step "the gate's own verdicts, crafted"
+mkdir -p tests/out
+gateCase "a command that passes says nothing" "failed=0" "$(failed=0; must "a pass" true; echo "failed=$failed")"
+gateCase "a command that fails is named with its exit status, and the gate goes on" \
+    "FAIL a refusal: exit 3"$'\n'"failed=1" "$(failed=0; must "a refusal" sh -c 'exit 3'; echo "failed=$failed")"
+gateCase "a quiet command's output is dropped, and its failure still named" \
+    "FAIL a quiet refusal: exit 4"$'\n'"failed=1" \
+    "$(failed=0; must "a quiet refusal" quiet sh -c 'echo said; exit 4'; echo "failed=$failed")"
+gateCase "a logged program is printed as it runs and kept in its log" "said"$'\n'"said"$'\n'"failed=0" \
+    "$(failed=0; logged "a pass" tests/out/crafted-run.log echo said; cat tests/out/crafted-run.log; echo "failed=$failed")"
+gateCase "a logged program that fails is named with its own exit status, after its output" \
+    "said"$'\n'"FAIL a crash: exit 134"$'\n'"said"$'\n'"failed=1" \
+    "$(failed=0; logged "a crash" tests/out/crafted-run.log sh -c 'echo said; exit 134'
+       cat tests/out/crafted-run.log; echo "failed=$failed")"
+printf 'line %s\n' 1 2 3 > tests/out/crafted-build.log
+gateCase "a failed build shows its log's end, then is named, and the gate goes on" \
+    $'line 1\nline 2\nline 3\n'"FAIL the crafted program did not build: its log is tests/out/crafted-build.log"$'\n'"failed=1" \
+    "$(failed=0; buildFailed "the crafted program" tests/out/crafted-build.log; echo "failed=$failed")"
+printf 'clear: no surface for this window on this system\r\n' > tests/out/crafted-surface.log
+gateCase "off Win32, an example whose surface is refused in its words is held" \
+    "ok   off Win32, examples/clear's surface is refused, in its words, until GPU-11"$'\n'"failed=0" \
+    "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
+printf 'clear: 60 frames presented\n' > tests/out/crafted-surface.log
+gateCase "off Win32, an example that made a surface fails the hold, GPU-11's to change" \
+    "FAIL off Win32, examples/clear's surface was not refused as it is until GPU-11: its log is tests/out/crafted-surface.log"$'\n'"failed=1" \
+    "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
+
 step "the roadmap"
-tools/check-roadmap.sh || failed=1
+must "tools/check-roadmap.sh" tools/check-roadmap.sh
 
 # The repositories the package builds beside, at the commits .siblings records (kyoten's web-and-native.md § Decided,
 # 2026-12-08): CI checks each out where the gate finds it, and here the gate warns when one is not the commit recorded.
@@ -201,18 +273,18 @@ step "the dependencies"
 # kama where the package's functions are called, which needs the package's own.
 mkdir -p tests/out
 for manifest in kama.json examples/clear/kama.json examples/triangle/kama.json tests/kama.json; do
-    "$KAMA" pkg install "$manifest" > /dev/null || failed=1
+    must "kama pkg install $manifest" quiet "$KAMA" pkg install "$manifest"
 done
 
 step "the bindings"
-tools/check-bindings.sh || failed=1
+must "tools/check-bindings.sh" tools/check-bindings.sh
 
 step "wgpu-native's facts (tests/facts)"
-tools/check-facts.sh || failed=1
+must "tools/check-facts.sh" tools/check-facts.sh
 
 step "kama check"
-"$KAMA" check kama.json || failed=1
-"$KAMA" check tests/kama.json || failed=1
+must "kama check kama.json" "$KAMA" check kama.json
+must "kama check tests/kama.json" "$KAMA" check tests/kama.json
 
 # A native leg with no fallback adapter (GPU-15): Metal has none, so on macOS the tests hold the request to NoAdapter.
 nativeFlags=()
@@ -224,14 +296,13 @@ for mode in debug release; do
     [ "$mode" = release ] && flag="--release"
     out="tests/out/native-$mode/gputests$EXE"
     if "$KAMA" build tests/kama.json $flag -o "$out" > "tests/out/build-$mode.log" 2>&1; then
-        "$out" "${nativeFlags[@]}" 2>&1 | tee "tests/out/run-$mode.log" || failed=1
+        logged "native, $mode" "tests/out/run-$mode.log" "$out" ${nativeFlags[@]+"${nativeFlags[@]}"}
         printed "tests/out/run-$mode.log" "native, $mode"
         builtAs "tests/out/run-$mode.log" "$mode" "native, $mode"
         heldFlat "tests/out/run-$mode.log" "native, $mode"
         if [ -n "$DXC_DIR" ]; then fxcLine "tests/out/run-$mode.log" "native, $mode" 0; fi
     else
-        tail -20 "tests/out/build-$mode.log"
-        failed=1
+        buildFailed "the tests program, native, $mode," "tests/out/build-$mode.log"
     fi
 done
 
@@ -239,7 +310,7 @@ if [ -n "$DXC_DIR" ]; then
     step "native, debug, without DXC (--no-dxc)"
     out="tests/out/native-debug/gputests$EXE"
     if [ -x "$out" ]; then
-        PATH="$NO_DXC_PATH" "$out" --no-dxc "${nativeFlags[@]}" 2>&1 | tee tests/out/run-fxc.log || failed=1
+        logged "native, without DXC" tests/out/run-fxc.log env PATH="$NO_DXC_PATH" "$out" --no-dxc ${nativeFlags[@]+"${nativeFlags[@]}"}
         printed tests/out/run-fxc.log "native, without DXC"
         builtAs tests/out/run-fxc.log debug "native, without DXC"
         heldFlat tests/out/run-fxc.log "native, without DXC"
@@ -254,12 +325,15 @@ step "a window cleared for 60 frames (examples/clear)"
 if [ -n "${KAMA_WINDOW_NO_DISPLAY:-}" ]; then
     echo "skip KAMA_WINDOW_NO_DISPLAY is set"
 else
-    "$KAMA" pkg install examples/clear/kama.json > /dev/null
-    if "$KAMA" build examples/clear/kama.json -o "tests/out/clear$EXE" > tests/out/build-clear.log 2>&1; then
-        "tests/out/clear$EXE" --frames 60 || failed=1
+    must "kama pkg install examples/clear/kama.json" quiet "$KAMA" pkg install examples/clear/kama.json
+    if ! "$KAMA" build examples/clear/kama.json -o "tests/out/clear$EXE" > tests/out/build-clear.log 2>&1; then
+        buildFailed "examples/clear" tests/out/build-clear.log
+    elif [ "$onWin32" = 1 ]; then
+        logged "examples/clear, 60 frames" tests/out/run-clear.log "tests/out/clear$EXE" --frames 60
     else
-        tail -20 tests/out/build-clear.log
-        failed=1
+        "tests/out/clear$EXE" --frames 60 > tests/out/run-clear.log 2>&1 || true
+        cat tests/out/run-clear.log
+        surfaceRefused tests/out/run-clear.log clear
     fi
 fi
 
@@ -273,20 +347,23 @@ elif grep -nE '\.raw\(|adopt\(|wgpu[A-Z]|extern fn' examples/triangle/src/*.kama
 else
     echo "ok   examples/triangle releases nothing by hand"
 fi
-"$KAMA" pkg install examples/triangle/kama.json > /dev/null || failed=1
+must "kama pkg install examples/triangle/kama.json" quiet "$KAMA" pkg install examples/triangle/kama.json
 if [ -n "${KAMA_WINDOW_NO_DISPLAY:-}" ]; then
     echo "skip KAMA_WINDOW_NO_DISPLAY is set"
-elif "$KAMA" build examples/triangle/kama.json -o "tests/out/triangle$EXE" > tests/out/build-triangle.log 2>&1; then
-    "tests/out/triangle$EXE" --frames 60 2>&1 | tee tests/out/run-triangle.log || failed=1
+elif ! "$KAMA" build examples/triangle/kama.json -o "tests/out/triangle$EXE" > tests/out/build-triangle.log 2>&1; then
+    buildFailed "examples/triangle" tests/out/build-triangle.log
+elif [ "$onWin32" = 1 ]; then
+    logged "examples/triangle, 60 frames" tests/out/run-triangle.log "tests/out/triangle$EXE" --frames 60
     readBack tests/out/run-triangle.log "native"
 else
-    tail -20 tests/out/build-triangle.log
-    failed=1
+    "tests/out/triangle$EXE" --frames 60 > tests/out/run-triangle.log 2>&1 || true
+    cat tests/out/run-triangle.log
+    surfaceRefused tests/out/run-triangle.log triangle
 fi
 
 step "xfail: a moved-from encoder"
 xf=tests/xfail/encoder_after_finish
-"$KAMA" pkg install "$xf/kama.json" > /dev/null
+must "kama pkg install $xf/kama.json" quiet "$KAMA" pkg install "$xf/kama.json"
 if "$KAMA" check "$xf/kama.json" > "tests/out/xfail.log" 2>&1; then
     echo "FAIL the second finish() compiled"; failed=1
 elif grep -q "moved" "tests/out/xfail.log"; then
@@ -299,7 +376,7 @@ step "xfail: a pass holds its encoder"
 # AGENTS.gpu.md item 19, decision 3: each use of an encoder a pass holds is refused as a use after a move, on its own
 # line, and a copy of a pass or an encoder as a type with no `copy`
 xf=tests/xfail/pass_holds_encoder
-"$KAMA" pkg install "$xf/kama.json" > /dev/null
+must "kama pkg install $xf/kama.json" quiet "$KAMA" pkg install "$xf/kama.json"
 if "$KAMA" check "$xf/kama.json" > "tests/out/xfail-pass.log" 2>&1; then
     echo "FAIL a misuse of a pass and its encoder compiled"; failed=1
 else
@@ -314,7 +391,7 @@ fi
 
 step "xfail: one flag set where another is wanted, and an empty set"
 xf=tests/xfail/usage_mixed
-"$KAMA" pkg install "$xf/kama.json" > /dev/null
+must "kama pkg install $xf/kama.json" quiet "$KAMA" pkg install "$xf/kama.json"
 if "$KAMA" check "$xf/kama.json" > "tests/out/xfail-usage.log" 2>&1; then
     echo "FAIL the mixed flag sets compiled"; failed=1
 elif [ "$(grep -c "these are unrelated types" tests/out/xfail-usage.log)" = 3 ] \
@@ -330,7 +407,8 @@ fi
 step "the browsers the leg names (tools/browsers.mjs)"
 if command -v node >/dev/null 2>&1; then
     mkdir -p tests/out/browsers-none
-    said="$(KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS=tests/out/browsers-none node tools/browsers.mjs run 2>/dev/null; echo "exit $?")"
+    said="$(unset KAMA_BROWSER KAMA_BROWSER_LEGS
+            KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS=tests/out/browsers-none node tools/browsers.mjs run 2>/dev/null; echo "exit $?")"
     if [ "$said" = "exit 3" ]; then
         echo "ok   browsers: KAMA_BROWSERS_INSTALLED=0 names no browser as installed, so with none pinned it names none"
     else
@@ -340,11 +418,93 @@ if command -v node >/dev/null 2>&1; then
     if [ "${KAMA_BROWSERS_INSTALLED:-}" = 0 ]; then
         echo "skip Edge and Chrome as installed: KAMA_BROWSERS_INSTALLED=0, a runner with no GPU (kyoten's web-and-native.md § Decided, 2026-12-08)"
     fi
+    # tools/fetch-browsers.sh fills the folder tools/browsers.mjs reads, $KAMA_BROWSERS unset: under msys2 its $HOME
+    # is msys2's own, not the Windows profile node reads, and a fetch there was never found. $HOME is a crafted folder
+    # here, so the case holds whatever home the shell was started with; elsewhere node reads $HOME too.
+    samePath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+    pinned="$(unset KAMA_BROWSERS; HOME="$ROOT/tests/out/home" node tools/browsers.mjs dir 2>/dev/null | tr -d '\r' || true)"
+    gateCase "tools/browsers.mjs names the folder it reads the pinned browsers from" "a folder" "${pinned:+a folder}"
+    gateCase "tools/fetch-browsers.sh fills the folder tools/browsers.mjs reads" "$(samePath "$pinned")" \
+        "$(samePath "$(unset KAMA_BROWSERS; HOME="$ROOT/tests/out/home" tools/fetch-browsers.sh --dir 2>&1)")"
+    if command -v cygpath >/dev/null 2>&1; then
+        gateCase "under msys2, tools/fetch-browsers.sh writes that folder as msys2's tools take it" "/" \
+            "$(unset KAMA_BROWSERS; tools/fetch-browsers.sh --dir 2>&1 | cut -c1)"
+    fi
+else
+    echo "skip no node on PATH"
+fi
+
+# The browser legs, and what the gate says when they do not run (browserLegs, below): KAMA_BROWSER_LEGS=0 leaves them
+# out, saying so, as CI's Linux and Windows runners run; =1 fails a leg that would be skipped, as CI's macOS runner runs,
+# which holds them (kyoten's web-and-native.md § Decided, 2026-12-08, question 14); unset, each machine runs the
+# browsers it has. From kyoten's tools/test.sh. Held on a crafted folder with one pinned Firefox in it, and on an empty
+# one.
+step "the browser legs switch (KAMA_BROWSER_LEGS, browserLegs), crafted"
+LEGS_LEFT_OUT="KAMA_BROWSER_LEGS=0, left out on this runner (kyoten's web-and-native.md § Decided, 2026-12-08)"
+# $browsers is what tools/browsers.mjs names, else empty, the gate saying why.
+browserLegs() {
+    local said status=0
+    browsers=""
+    if ! command -v node >/dev/null 2>&1; then
+        if [ "${KAMA_BROWSER_LEGS:-}" = 1 ]; then echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no node on PATH"; failed=1
+        else echo "skip the browser legs: no node on PATH"; fi
+        return 0
+    fi
+    said="$(node tools/browsers.mjs run 2> tests/out/browsers-run.err)" || status=$?
+    case "$status" in
+        0)  if [ "$wasm" = 1 ]; then browsers="$(tr -d '\r' <<< "$said")"
+            elif [ "${KAMA_BROWSER_LEGS:-}" = 1 ]; then
+                echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no emcc on PATH to build their pages"; failed=1
+            else echo "skip the browser legs: no emcc or node on PATH (run from an interactive UCRT64 shell, bash -lic)"; fi ;;
+        3)  echo "skip the browser legs: tools/browsers.mjs finds no browser (pin one under ~/browsers, or set KAMA_BROWSER)" ;;
+        4)  echo "skip the tests and both examples in a browser: $LEGS_LEFT_OUT" ;;
+        5)  echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and tools/browsers.mjs finds no browser"; failed=1 ;;
+        *)  echo "FAIL tools/browsers.mjs run: exit $status: $(head -n 1 tests/out/browsers-run.err | tr -d '\r')"; failed=1 ;;
+    esac
+}
+if command -v node >/dev/null 2>&1; then
+    ff=tests/out/browsers-fake/firefox-160.0
+    mkdir -p "$ff/core" "$ff/firefox" "$ff/Firefox.app/Contents/MacOS" tests/out/browsers-none
+    : > "$ff/core/firefox.exe"; : > "$ff/firefox/firefox"; : > "$ff/Firefox.app/Contents/MacOS/firefox"
+    # A case: its name, what the gate must say, then KAMA_BROWSER_LEGS (or "unset"), the pinned folder, $wasm, and the
+    # browser KAMA_BROWSER names, if any.
+    legsCase() {
+        local name="$1" want="$2" legs="$3" pinned="$4" haswasm="$5" named="${6:-}"
+        gateCase "$name" "$want" "$(failed=0; wasm="$haswasm"
+            if [ -n "$named" ]; then export KAMA_BROWSER="$named"; else unset KAMA_BROWSER; fi
+            export KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS="$pinned"
+            if [ "$legs" = unset ]; then unset KAMA_BROWSER_LEGS; else export KAMA_BROWSER_LEGS="$legs"; fi
+            browserLegs > tests/out/legs-said.txt
+            cat tests/out/legs-said.txt; echo "failed=$failed named=$(grep -c . <<< "$browsers" || true)")"
+    }
+    fake=tests/out/browsers-fake none=tests/out/browsers-none
+    leftOut="skip the tests and both examples in a browser: $LEGS_LEFT_OUT"$'\n'"failed=0 named=0"
+    legsCase "unset, a pinned browser is named" "failed=0 named=1" unset "$fake" 1
+    legsCase "unset, none pinned: the legs are skipped, saying so" \
+        "skip the browser legs: tools/browsers.mjs finds no browser (pin one under ~/browsers, or set KAMA_BROWSER)"$'\n'"failed=0 named=0" \
+        unset "$none" 1
+    legsCase "0 leaves every browser leg out though one is pinned, saying so" "$leftOut" 0 "$fake" 1
+    legsCase "0 leaves them out with no emcc too, saying why" "$leftOut" 0 "$fake" 0
+    legsCase "0 leaves out a browser KAMA_BROWSER names" "$leftOut" 0 "$none" 1 "$ff/core/firefox.exe"
+    legsCase "unset, KAMA_BROWSER alone is named" "failed=0 named=1" unset "$none" 1 "$ff/core/firefox.exe"
+    legsCase "1 with a pinned browser names it" "failed=0 named=1" 1 "$fake" 1
+    legsCase "1 with none pinned fails" \
+        "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and tools/browsers.mjs finds no browser"$'\n'"failed=1 named=0" 1 "$none" 1
+    legsCase "1 with no emcc fails, a skipped leg" \
+        "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no emcc on PATH to build their pages"$'\n'"failed=1 named=0" \
+        1 "$fake" 0
+    legsCase "unset with no emcc skips, saying so" \
+        "skip the browser legs: no emcc or node on PATH (run from an interactive UCRT64 shell, bash -lic)"$'\n'"failed=0 named=0" \
+        unset "$fake" 0
+    legsCase "another value is refused, never read as unset" \
+        "FAIL tools/browsers.mjs run: exit 2: browsers: KAMA_BROWSER_LEGS is '2', where 0, 1 or unset"$'\n'"failed=1 named=0" \
+        2 "$fake" 1
 else
     echo "skip no node on PATH"
 fi
 
 step "the web leg: built debug and release, and run in every headless browser present"
+browserLegs
 # Each program built for the web in both builds, so a build that fails, as a release build Closure refuses does, fails the
 # gate even with no browser to run it in.
 webBuild() {
@@ -371,11 +531,10 @@ else
         [ -f "$js" ] && closured "$js" "the release build"
     done
     if [ -f tests/out/web-release/gputests.js ] && command -v node >/dev/null 2>&1; then
-        node tools/closure-names.mjs js/gpuseam.js tests/out/web-release/gputests.js || failed=1
+        must "the release build keeps js/gpuseam.js's names" \
+            node tools/closure-names.mjs js/gpuseam.js tests/out/web-release/gputests.js
     fi
-    if ! command -v node >/dev/null 2>&1; then
-        echo "skip no node on PATH, so no browser run"
-    elif browsers="$(node tools/browsers.mjs run 2>/dev/null)"; then
+    if [ -n "$browsers" ]; then
         # Under `kama run` (AGENTS.gpu.md item 11), bounded since it has no time limit of its own: Edge and Chrome as
         # installed, and the pinned Firefox, whose headless page has WebGPU since kama 0.9.940 sets its pref (kyoten's
         # KY-54, fixed), so every leg runs every case, the printErrors check and the clear. Firefox differs from Dawn in
@@ -409,21 +568,26 @@ else
                 flag=""
                 [ "$mode" = release ] && flag="--release"
                 echo "-- kama run, $browser, $mode${flags[*]:+ ${flags[*]}}${differences[*]:+ -- ${differences[*]}}"
-                KAMA_BROWSER="$browser" bounded "$KAMA" run tests/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- ${differences[@]+"${differences[@]}"} 2>&1 | tee "tests/out/run-web-$mode.log" || failed=1
+                logged "kama run, $name, $mode" "tests/out/run-web-$mode.log" bounded env KAMA_BROWSER="$browser" "$KAMA" run \
+                    tests/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- ${differences[@]+"${differences[@]}"}
                 printed "tests/out/run-web-$mode.log" "$name, $mode"
                 builtAs "tests/out/run-web-$mode.log" "$mode" "kama run, $name, $mode"
                 echo "-- kama run, $browser, $mode: examples/clear on #canvas for 60 frames"
-                KAMA_BROWSER="$browser" bounded "$KAMA" run examples/clear/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- --frames 60 2>&1 | tee "tests/out/run-clear-web-$mode.log" || failed=1
+                logged "examples/clear, $name, $mode" "tests/out/run-clear-web-$mode.log" bounded env KAMA_BROWSER="$browser" \
+                    "$KAMA" run examples/clear/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- --frames 60
                 builtAs "tests/out/run-clear-web-$mode.log" "$mode" "examples/clear, $name, $mode"
                 echo "-- kama run, $browser, $mode: examples/triangle on #canvas for 60 frames, read back"
-                KAMA_BROWSER="$browser" bounded "$KAMA" run examples/triangle/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- --frames 60 2>&1 | tee "tests/out/run-triangle-web-$mode.log" || failed=1
+                logged "examples/triangle, $name, $mode" "tests/out/run-triangle-web-$mode.log" bounded env KAMA_BROWSER="$browser" \
+                    "$KAMA" run examples/triangle/kama.json $flag --target WASM --headless ${flags[@]+"${flags[@]}"} -- --frames 60
                 readBack "tests/out/run-triangle-web-$mode.log" "$name, $mode"
                 builtAs "tests/out/run-triangle-web-$mode.log" "$mode" "examples/triangle, $name, $mode"
             done
         done <<< "$browsers"
-        [ "$cft" = 1 ] || echo "skip no Chrome for Testing pinned under ~/browsers, so no Chromium leg ran the fallback cases"
-    else
-        echo "skip no browser for kama run (Edge or Chrome installed, Firefox or Chrome for Testing pinned under ~/browsers; or set KAMA_BROWSER)"
+        if [ "$cft" = 1 ]; then :
+        elif [ "${KAMA_BROWSER_LEGS:-}" = 1 ]; then
+            echo "FAIL no Chrome for Testing pinned under ~/browsers, so no Chromium leg ran the fallback cases, which KAMA_BROWSER_LEGS=1 holds to run"
+            failed=1
+        else echo "skip no Chrome for Testing pinned under ~/browsers, so no Chromium leg ran the fallback cases"; fi
     fi
 fi
 

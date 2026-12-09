@@ -5,7 +5,9 @@ name: ci
 # should only test against the bumped kama version for each project"), kept in the Actions cache by its commit, so a
 # runner builds it once a bump; then what a machine fetches once, and the gate as it stands. A hosted runner has no GPU,
 # so the native legs draw on a software adapter, as wgpu's own CI does (Mesa's lavapipe on Linux, Windows' own WARP,
-# Metal on macOS's runners), a window opens on Linux under Xvfb, and the browser legs run in the pinned browsers. Edge and
+# Metal on macOS's runners), and a window opens on Linux under Xvfb. The browser legs run on macOS's runner alone, in
+# the pinned Firefox and Chrome for Testing; Linux's and Windows' leave them out by name, each skip printed, and macOS's
+# fails if it skips one (KAMA_BROWSER_LEGS; kyoten's web-and-native.md § Decided, 2026-12-08, question 14). Edge and
 # Chrome as installed run on a real GPU, so they are left out by name (KAMA_BROWSERS_INSTALLED=0). Each FAIL line is an
 # annotation, readable without signing in, carrying the output printed after it (.github/annotate.awk, kyoten's).
 
@@ -35,9 +37,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, name: linux-x64, shell: bash }
-          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}' }
-          - { os: macos-26, name: macos-arm64, shell: bash }
+          - { os: ubuntu-26.04, name: linux-x64, shell: bash, legs: '0' }
+          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}', legs: '0' }
+          - { os: macos-26, name: macos-arm64, shell: bash, legs: '1' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     defaults:
@@ -46,6 +48,7 @@ jobs:
         working-directory: kama-gpu
     env:
       KAMA_BROWSERS_INSTALLED: '0'      # Edge and Chrome as installed want a real GPU (tools/browsers.mjs)
+      KAMA_BROWSER_LEGS: ${{ matrix.legs }}   # the browser legs on macOS's runner alone (tools/browsers.mjs)
       WGPU_NATIVE_VERSION: v29.0.1.1    # the wgpu-native @kama/gpu is built and held on
     steps:
       # The whole history: tools/check-roadmap.sh reads ROADMAP.md's, so no row id is ever issued twice.
@@ -77,16 +80,17 @@ jobs:
             make bison flex diffutils git unzip curl mingw-w64-ucrt-x86_64-curl
             mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-glfw
 
-      # GLFW for the native window, Xvfb for a display, Mesa's lavapipe for a Vulkan adapter on a runner with no GPU, and
-      # unprivileged user namespaces for an unzipped Chrome for Testing's sandbox, which Ubuntu's AppArmor refuses. apt
-      # only for what the image lacks, as kama's CI does (Ubuntu's archive once failed from the runners for hours).
+      # GLFW for the native window, Xvfb for a display, Mesa's lavapipe for a Vulkan adapter on a runner with no GPU, and,
+      # where the browser legs run, unprivileged user namespaces for an unzipped Chrome for Testing's sandbox, which
+      # Ubuntu's AppArmor refuses. apt only for what the image lacks, as kama's CI does (Ubuntu's archive once failed from
+      # the runners for hours).
       - name: Tools (Linux)
         if: runner.os == 'Linux'
         run: |
           miss=
           for p in flex bison make clang unzip xz-utils libglfw3-dev xvfb mesa-vulkan-drivers libvulkan1; do dpkg -s "$p" >/dev/null 2>&1 || miss="$miss $p"; done
           [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y $miss; }
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ "$KAMA_BROWSER_LEGS" != 0 ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
 
       # Homebrew's GLFW, which Apple's clang finds only through CPATH and LIBRARY_PATH, and its bison and flex, which
       # kama's build alone wants: none on a cache hit.
@@ -165,7 +169,9 @@ jobs:
           printf 'int main() { return 0; }' > ../port.cpp
           em++ --use-port=emdawnwebgpu ../port.cpp -o ../port.js
 
+      # Where the browser legs run alone (KAMA_BROWSER_LEGS): elsewhere the gate leaves them out, saying so.
       - name: The pinned browsers
+        if: matrix.legs == '1'
         run: |
           exec > >(tee -a ../setup.log) 2>&1
           if [ "$RUNNER_OS" = Windows ]; then dir="$(cygpath -m "$RUNNER_TEMP")/browsers"; else dir="$RUNNER_TEMP/browsers"; fi

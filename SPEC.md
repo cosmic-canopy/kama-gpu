@@ -629,7 +629,9 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
 - **`Surface.make(instance:, window:) -> Result<Surface, GpuError>`.** A copy shares the surface, its window and how
   it was last configured. On the web a canvas the browser gives no WebGPU context (a browser without WebGPU, or a
   canvas holding another kind of context) is refused, `Refused("the browser gives this canvas no WebGPU context")`,
-  where emdawnwebgpu's own check would end the program. **A surface holds its window** (a `NativeWindow`, `@kama/window`'s counted handle), so the two
+  where emdawnwebgpu's own check would end the program. Natively a window with no native handle (`NativeKind::None`)
+  is refused, `Refused("no surface for this window on this system")`: every window off Win32 so far, since `@kama/window`
+  answers only Win32's handles. **A surface holds its window** (a `NativeWindow`, `@kama/window`'s counted handle), so the two
   drop in either order, and so do adapter options made with it and a frame from it.
 - **Once the window's `Window` is dropped, the window is closed, and the surface never reaches it again:**
   - `configure` refuses with `ConfigureError::Closed`;
