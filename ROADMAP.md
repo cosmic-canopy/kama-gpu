@@ -13,6 +13,11 @@ in the git log.
 
 **Next id: GPU-21**
 
+**Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
+pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
+<date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is
+released.
+
 **The goal before 1.0 is every call in webgpu.h** ([AGENTS.gpu.md](AGENTS.gpu.md#what-this-is)), grown by the spec's
 sections in the order `@kama/graphics` pulls them.
 
