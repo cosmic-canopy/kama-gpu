@@ -76,6 +76,68 @@ gateCase() {
     if [ "$got" = "$want" ]; then echo "ok   gate: $name"
     else echo "FAIL gate: $name: said '$got', where '$want'"; failed=1; fi
 }
+# `fetchCases <fetch-browsers.sh>`: the pinned Firefox never updates itself (KYR-13; kama-graphics bd42661). The script
+# writes Firefox's enterprise policy DisableAppUpdate beside a pinned Firefox, fetched or already there, and refuses a
+# Firefox there that is no longer the pinned version, read from its own application.ini, as this Windows machine's had
+# updated itself (2026-12-09), naming the folder to remove. Held on crafted folders holding the pinned versions in each
+# platform's layout (KAMA_BROWSERS_PLATFORM), so nothing is fetched; each browser's program is an empty file, which
+# tools/browsers.mjs then names.
+fetchCases() {
+    local script="$1" root="$ROOT/tests/out/fetch-browsers" chrome firefox policy n=0
+    chrome="$(sed -n 's/^CHROME=//p' "$script")"
+    firefox="$(sed -n 's/^FIREFOX=//p' "$script")"
+    policy='{ "policies": { "DisableAppUpdate": true } }'
+    rm -rf "$root"
+    # A crafted folder, its Firefox of the version given (the pin's unless one is named), each application.ini as Firefox
+    # writes it, the Windows one with CRLF line endings, so its layout's case holds the version read without its CR.
+    craft() {
+        local d="$1" version="${2:-$firefox}" c="$1/chrome-$chrome" f="$1/firefox-$firefox"
+        mkdir -p "$c/chrome-linux64" "$c/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS" "$c/chrome-win64" \
+                 "$f/firefox" "$f/Firefox.app/Contents/Resources" "$f/Firefox.app/Contents/MacOS" "$f/core"
+        : > "$c/chrome-linux64/chrome"; : > "$c/chrome-win64/chrome.exe"
+        : > "$c/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+        : > "$f/firefox/firefox"; : > "$f/Firefox.app/Contents/MacOS/firefox"; : > "$f/core/firefox.exe"
+        printf '[App]\nVendor=Mozilla\nName=Firefox\nVersion=%s\n' "$version" > "$f/firefox/application.ini"
+        printf '[App]\nVendor=Mozilla\nName=Firefox\nVersion=%s\n' "$version" > "$f/Firefox.app/Contents/Resources/application.ini"
+        printf '[App]\r\nVendor=Mozilla\r\nName=Firefox\r\nVersion=%s\r\n' "$version" > "$f/core/application.ini"
+    }
+    # What a run on folder <d> as platform <p> says of itself, its exit status, then the policy beside the Firefox in the
+    # layout <app>, or "no policy": the folder written as <dir>.
+    fetched() {
+        local d="$1" p="$2" app="$3" said status=0
+        said="$(unset KAMA_BROWSER KAMA_BROWSER_LEGS; KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS="$d" KAMA_BROWSERS_PLATFORM="$p" \
+                "$script" 2>&1)" || status=$?
+        grep '^fetch-browsers: ' <<< "$said" | tr -d '\r' | sed "s|$d|<dir>|g" || true
+        echo "exit $status"
+        cat "$d/firefox-$firefox/$app/distribution/policies.json" 2>/dev/null || echo "no policy"
+    }
+    local p app
+    for p in Linux:firefox Darwin:Firefox.app/Contents/Resources MINGW64_NT-10.0:core; do
+        app="${p#*:}"
+        n=$((n + 1)); craft "$root/$n"
+        gateCase "fetch-browsers writes Firefox's policy against updating itself beside a pinned Firefox, ${p%%:*}'s layout" \
+            "fetch-browsers: Firefox $firefox never updates itself (<dir>/firefox-$firefox/$app/distribution/policies.json)"$'\n'"exit 0"$'\n'"$policy" \
+            "$(fetched "$root/$n" "${p%%:*}" "$app")"
+    done
+    gateCase "fetch-browsers writes nothing beside a Firefox whose policy is there" "exit 0"$'\n'"$policy" \
+        "$(fetched "$root/1" Linux firefox)"
+    printf '{ "policies": {} }\n' > "$root/1/firefox-$firefox/firefox/distribution/policies.json"
+    gateCase "fetch-browsers writes the policy again over one that says otherwise" \
+        "fetch-browsers: Firefox $firefox never updates itself (<dir>/firefox-$firefox/firefox/distribution/policies.json)"$'\n'"exit 0"$'\n'"$policy" \
+        "$(fetched "$root/1" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n" 161.0.1
+    gateCase "fetch-browsers refuses a Firefox that updated itself, naming its version and the folder to remove, writing no policy" \
+        "fetch-browsers: the Firefox in <dir>/firefox-$firefox is 161.0.1, not the pinned $firefox: it updated itself: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n"; rm "$root/$n/firefox-$firefox/firefox/application.ini"
+    gateCase "fetch-browsers refuses a Firefox with no application.ini, naming the folder to remove" \
+        "fetch-browsers: Firefox $firefox has no <dir>/firefox-$firefox/firefox/application.ini to say its version: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n"; : > "$root/$n/firefox-$firefox/firefox/distribution"
+    gateCase "fetch-browsers refuses a Firefox whose policy it cannot write, naming the folder to remove" \
+        "fetch-browsers: could not write <dir>/firefox-$firefox/firefox/distribution/policies.json, which keeps Firefox $firefox from updating itself: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+}
 # Whether a log holds a line, as written or ending in a carriage return (Windows' programs print one), read from the file
 # itself: through a pipe, `grep -q` stops at its first match and the writer is cut off, which pipefail reads as a failure
 # where the log outgrows the pipe (macOS's runner; kyoten's KYR-13).
@@ -476,6 +538,7 @@ if command -v node >/dev/null 2>&1; then
         gateCase "under msys2, tools/fetch-browsers.sh writes that folder as msys2's tools take it" "/" \
             "$(unset KAMA_BROWSERS; tools/fetch-browsers.sh --dir 2>&1 | cut -c1)"
     fi
+    fetchCases tools/fetch-browsers.sh
 else
     echo "skip no node on PATH"
 fi

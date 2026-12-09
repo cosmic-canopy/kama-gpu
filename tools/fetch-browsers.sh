@@ -4,10 +4,14 @@
 # msys2 is the Windows profile's): Chrome for Testing and Firefox at the versions below, never auto-updated, so a red
 # run can be reproduced. From kyoten's tools/fetch-browsers.sh, since each package keeps its own. CI runs it (kyoten's
 # web-and-native.md § Decided, 2026-12-08); on a machine it makes the folders ~/browsers/README.md describes. A version
-# already there is left as it is.
+# already there is left as it is, but for Firefox's policy against updating itself, which is written there too,
+# and a Firefox there that is no longer the pinned version is refused.
 #
 #   tools/fetch-browsers.sh
 #   tools/fetch-browsers.sh --dir   # the folder it fills, fetching nothing
+#
+# $KAMA_BROWSERS_PLATFORM names the platform, as `uname -s` does, in its place: the gate's crafted cases hold each
+# platform's folders on any machine, fetching nothing.
 set -euo pipefail
 
 CHROME=157.0.8103.50
@@ -21,11 +25,12 @@ DIR="$(node "$(dirname "$0")/browsers.mjs" dir | tr -d '\r')"
 [ -n "$DIR" ] || fail "tools/browsers.mjs named no folder"
 if command -v cygpath > /dev/null 2>&1; then DIR="$(cygpath -u "$DIR")"; fi
 if [ "${1:-}" = --dir ]; then echo "$DIR"; exit 0; fi
-case "$(uname -s)" in
+platform="${KAMA_BROWSERS_PLATFORM:-$(uname -s)}"
+case "$platform" in
     Linux) cft=linux64; ff=linux-x86_64/en-US/firefox-$FIREFOX.tar.xz ;;
     Darwin) cft=mac-arm64; ff="mac/en-US/Firefox $FIREFOX.dmg" ;;
     MINGW*|MSYS*|CYGWIN*) cft=win64; ff="win64/en-US/Firefox Setup $FIREFOX.exe" ;;
-    *) fail "no pinned browsers for $(uname -s)" ;;
+    *) fail "no pinned browsers for $platform" ;;
 esac
 sha256() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 mkdir -p "$DIR"
@@ -73,5 +78,29 @@ if [ ! -d "$firefox" ]; then
             MSYS2_ARG_CONV_EXCL='*' "$work/firefox-setup.exe" "/ExtractDir=$(cygpath -w "$firefox")" ;;
     esac
     echo "fetch-browsers: Firefox $FIREFOX -> $firefox"
+fi
+# Firefox updates itself unless a policy says not to, and an update ends the run it is applied in: on macOS's runner a
+# fresh 160.0 downloaded 162.0 during one leg and applied it at the next launch, so `kama run` saw the browser it started
+# end (kama-graphics bd42661, exit 129). The policy goes beside the browser, where Firefox reads its enterprise policies
+# (Mozilla's policy-templates README), before Firefox's first launch, and for a Firefox already here too. It stops the
+# download, not an update already applied: a Firefox here that is no longer the pinned version updated itself before
+# its policy, as this Windows machine's had (2026-12-09: 161.0.1 in firefox-160.0, a 162.0 staged beside it), so it is
+# refused, its version read from its own application.ini. And macOS lets no program change an app that has run unless
+# it is granted App Management. Either way, remove that Firefox's folder and run this again.
+case "$cft" in
+    linux64) app="$firefox/firefox" ;;
+    mac-arm64) app="$firefox/Firefox.app/Contents/Resources" ;;
+    win64) app="$firefox/core" ;;
+esac
+again="remove $firefox and run this again"
+[ -f "$app/application.ini" ] || fail "Firefox $FIREFOX has no $app/application.ini to say its version: $again"
+version="$(sed -n 's/^Version=//p' "$app/application.ini" | tr -d '\r')"
+[ "$version" = "$FIREFOX" ] || fail "the Firefox in $firefox is ${version:-of no version}, not the pinned $FIREFOX: it updated itself: $again"
+dist="$app/distribution"
+policy='{ "policies": { "DisableAppUpdate": true } }'
+if [ "$(cat "$dist/policies.json" 2>/dev/null)" != "$policy" ]; then
+    { mkdir -p "$dist" && printf '%s\n' "$policy" > "$dist/policies.json"; } 2> /dev/null \
+        || fail "could not write $dist/policies.json, which keeps Firefox $FIREFOX from updating itself: $again"
+    echo "fetch-browsers: Firefox $FIREFOX never updates itself ($dist/policies.json)"
 fi
 node "$(dirname "$0")/browsers.mjs" run
