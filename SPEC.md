@@ -259,10 +259,7 @@ The sets:
 - **`texture.width()`, `height()`, `depthOrArrayLayers()`, `mipLevelCount()`, `sampleCount()`, `dimension()`,
   `format()` and `usage()`:** WebGPU's `GPUTexture` attributes, as the backend holds them, whether or not it took the
   texture. `format()` is `None` only for a format webgpu.h names none for, on a texture made elsewhere. A texture the
-  package refused answers its substitute's: 0 wide, 2D, in RGBA8Unorm. `usage()` is the usage asked for, a copy's too:
-  natively on Direct3D 12 below wgpu-native 30 the package makes a depth or stencil texture made for rendering with
-  TextureBinding as well, which its read-only attachment needs there, and a view made with no usage takes the asked
-  one, so binding it to a shader is refused as WebGPU refuses it ([AGENTS.gpu.md](AGENTS.gpu.md) item 13).
+  package refused answers its substitute's: 0 wide, 2D, in RGBA8Unorm.
 - **`texture.createView(descriptor:)`,** from a `TextureViewDescriptor`, WebGPU's `GPUTextureViewDescriptor`.
   - `TextureViewDescriptor.make()` is a view of the whole texture, in its own format and usage, with WebGPU's default
     dimension for it. Its parts:
@@ -540,7 +537,14 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     never reach the backend, and the encoder is spoiled:
     - a clear colour or depth clear value that is not a finite number, which a browser throws on (decision 9);
     - depth or stencil ops on a view whose format lacks that aspect, which wgpu-native takes (decision 10). Read-only
-      there is taken on both legs, so it is passed on.
+      there is taken on both legs, so it is passed on;
+    - natively on Direct3D 12 below wgpu-native 30, a pipeline that writes an aspect the pass holds, at `setPipeline`.
+      There a depth-stencil attachment read-only in every aspect its format has, on a texture made without
+      TextureBinding, is begun writable, loaded and stored, its contents as they were, since wgpu 29 loses the device
+      at it; the pass then refuses what WebGPU refuses where the attachment is read-only: a pipeline writing depth
+      (`depthWriteEnabled`), or stencil (a write mask not 0, and a face it does not cull changing stencil). A view
+      made elsewhere, whose texture's usage the package never saw, is never held ([AGENTS.gpu.md](AGENTS.gpu.md)
+      item 13).
 
     A refusal is reported in place of the backend's error unless the encoder's own error came first, which is then
     the one reported, in WebGPU's order. A scope around `finish()` catches it as it catches any encoding error.

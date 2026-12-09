@@ -1577,42 +1577,60 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       depth w/o TEXTURE_BINDING", 2026-03-31) fixed it, first in wgpu 30.0.0; wgpu-native's newest, v29.0.1.1, is on wgpu
       29.0.1, and so is its trunk (its PR #630 moves it to 30, behind its v31 release). So the draft report in kyoten's
       `.scratch/warp-lost/` is retired, and a comment asking for the release is drafted for the owner instead.
-      **Decided by kyoten's owner on 2026-12-08** (its sixty-seventh session, question 2: "So basically A is to work
-      around it as a temp stopgap until the new release is live and we can update? I'm fine with that."):
-      - **What the package does natively:** a texture whose format has depth or stencil, asked for with
-        RenderAttachment and without TextureBinding, is made with TextureBinding as well, where the adapter its device
-        was requested from is Direct3D 12 and wgpu-native is below 30 (`wgpuGetVersion`'s top byte). The seam asks the
-        adapter once, at the device request (`gpuseam_texture_usage_added`), since wgpu-native v29 leaves
-        `wgpuDeviceGetAdapterInfo` unimplemented (a panic, found on the way). An adopted device's adapter is unseen,
-        so nothing is added under one. The seam also leaves out a TransientAttachment texture, which WebGPU lets combine
-        with nothing else; the package offers no such usage yet, so no case reaches it.
-      - **What the program sees is what it asked for:** `usage()` reports the asked usage, a copy's too, and a view made
-        with no usage takes the asked one, not the texture's, so binding the texture to a shader is refused as WebGPU
-        refuses it (wgpu checks a bound view's own usage).
-      - **It retires itself:** at wgpu-native 30 nothing is added, and the facts' `rodepth` holds both halves on the
-        wgpu-native it runs, so a release that still loses the device, or one below 30 that no longer does, turns it
-        red. Its code goes with GPU-21, the move to that release.
-      - **Its cost, measured** (`.scratch` bench in C on wgpu-native v29.0.1.1, the AMD Radeon 880M, 2560 × 1440,
-        Depth32Float, GPU timestamps, the variants interleaved): on uneven depth, 16 layers of a 320 × 180 grid
-        of small triangles, the depth pre-pass takes 751 µs on a texture made for rendering alone and 1,545 µs with
-        TextureBinding (2.1×), and the colour pass testing it 17 µs and 47 µs; on 128 full-screen layers, which depth
-        compression takes whole, 88 µs either way. Vulkan's is the same (757 µs and 1,519 µs), so it is the GPU's depth
-        compression, kept less for a texture a shader may read, and every Direct3D 12 program here pays it until
-        wgpu-native 30. Put to kyoten's owner on 2026-12-08, with a form that adds nothing.
-      - **The cases:** the facts' `rodepth` (a Direct3D 12 instance: a read-only depth on a texture made for rendering
-        alone loses the device below 30; with TextureBinding as well it keeps it). In `tests/src/lost.kama`, the
-        fallback adapter's read-only depth pass must now draw, where before the device lost was taken; its depth texture
-        reports the usage asked; it is refused as a shader's texture; and on each adapter, six textures are made as due,
-        read past the package (`gputests_texture_usage`): Depth32Float, Stencil8 and Depth24PlusStencil8 made for
-        rendering, TextureBinding added below wgpu-native 30 on Direct3D 12 alone, and Depth32Float asked for
-        TextureBinding already or not for rendering, and RGBA8Unorm for rendering, with nothing added. Red first: the
-        fallback adapter's pass lost the device ("lost: Device lost"), 388 cases, 1 failed. Green: 390 natively, the
-        main adapter Vulkan and the fallback WARP on Direct3D 12, and 362 in the pinned Chrome for Testing.
-      - **Mutations: 13 of 13 caught,** each natively: the seam never adding, its version check inverted, any backend taken
-        for Direct3D 12, a texture not for rendering or asked for TextureBinding taken, a colour target taken, the
-        adapter never asked at the device request, `createTexture` leaving stencil out or never adding what the seam
-        answered, `usage()` reporting what was added, a view with no usage taking the texture's own, and the added
-        usage lost by a copy or by `fromDevice`.
+      **First built as A** (62aa9d5), decided by kyoten's owner on 2026-12-08 (its sixty-seventh session, question 2:
+      "So basically A is to work around it as a temp stopgap until the new release is live and we can update? I'm fine
+      with that."): natively, a depth or stencil texture made for rendering alone was made with TextureBinding as well,
+      reported as asked. **Its cost, measured** (`.scratch` bench in C on wgpu-native v29.0.1.1, the AMD Radeon 880M,
+      2560 × 1440, Depth32Float, GPU timestamps, the variants interleaved): on uneven depth, 16 layers of a 320 × 180
+      grid of small triangles, the depth pre-pass takes 751 µs on a texture made for rendering alone and 1,545 µs with
+      TextureBinding (2.1×), and the colour pass testing it 17 µs and 47 µs; on 128 full-screen layers, which depth
+      compression takes whole, 88 µs either way. Vulkan's is the same (757 µs and 1,519 µs), so it is the GPU's depth
+      compression, kept less for a texture a shader may read, and every Direct3D 12 program paid it. Put to the owner
+      with a form that adds nothing, **B, decided by kyoten's owner on 2026-12-08** (question 3: "Sounds like 3 B take
+      your rec."), which replaced A the same day:
+      - **What the package does natively:** a depth-stencil attachment read-only in every aspect its format has, on a
+        texture made without TextureBinding, is begun writable, each aspect loaded and stored, so its contents stay as
+        they were, where the adapter its device was requested from is Direct3D 12 and wgpu-native is below 30
+        (`wgpuGetVersion`'s top byte). wgpu 29 keeps a device whose attachment is writable in any aspect (one read-only
+        in depth alone, its stencil written, draws: measured), so the package holds only the attachment that loses it.
+        The seam asks the adapter once, at the device request (`gpuseam_read_only_held`), since wgpu-native v29 leaves
+        `wgpuDeviceGetAdapterInfo` unimplemented (a panic, found on the way). The texture's usage reaches the pass
+        through the view the package made from it; a view made elsewhere, or a surface's, is never held, since the
+        package never saw its texture's usage.
+      - **What the program sees is WebGPU's:** the pass refuses a pipeline that writes an aspect it holds, at
+        `setPipeline`, in the package's words through decision 14's carrier ("the render pass 'held' holds its depth
+        read-only, and the pipeline set in it writes depth: WebGPU refuses it"), as WebGPU refuses one where the
+        attachment is read-only. A pipeline writes depth where `depthWriteEnabled`, and stencil where its write mask is
+        not 0 and a face it does not cull changes stencil in any of its three operations, as wgpu's
+        `StencilState::is_read_only` says. Every texture is made as asked, and nothing costs anything measurable: a pass
+        loading and storing a depth it does not write keeps its compression.
+      - **It retires itself:** at wgpu-native 30 nothing is held, and the facts' `rodepth` holds both halves on the
+        wgpu-native it runs (a read-only depth on a texture made for rendering alone loses the device below 30; the
+        same pass begun writable, loaded and stored, keeps it), so a release that still loses the device, or one below
+        30 that no longer does, turns it red. Its code goes with GPU-21, the move to that release.
+      - **The cases,** in `tests/src/lost.kama`: the fallback adapter's read-only depth pass draws and leaves its depth
+        at 0.5, and a read-only stencil pass leaves its stencil at 7, each copied out; the depth texture made without
+        TextureBinding is refused as a shader's texture; every texture is made with the usage asked, read past the
+        package, on each adapter. Then on each adapter 13 passes, each in a validation scope: a pipeline writing depth,
+        writing stencil, writing it only where its test fails or only where depth fails, or on a back face it draws,
+        each refused naming the aspect, in the package's words where it holds the attachment and in wgpu's elsewhere;
+        one with a stencil write mask of 0, or writing only on a face it culls, front or back, taken; a pass read-only
+        in one aspect alone, a texture made with TextureBinding and a view made elsewhere each left to wgpu, which
+        refuses the pipeline in its own words; a pipeline made asynchronously refused as one made at once; and the
+        device working after. Red first on A: 399 cases, 5 failed (TextureBinding added under 20 textures where 16
+        were asked, three held refusals in wgpu's words, the asynchronous pipeline). Green: 420 natively, the first
+        adapter Vulkan and the fallback WARP on Direct3D 12, held there alone, and 392 in the pinned
+        Chrome for Testing, debug and release.
+      - **Mutations: 31 of 32 caught,** each natively: the seam never holding, its version check inverted, any backend
+        taken for Direct3D 12, the adapter never asked at the device request; the hold taking an attachment read-only in
+        depth alone or in stencil alone, or one on a texture made with TextureBinding, its depth or stencil cleared or
+        discarded rather than loaded and stored, an aspect held but left read-only, or begun writable unflagged;
+        `setPipeline` not refusing depth, or stencil; the write facts inverted for depth, blind to a write mask of 0, to
+        a culled front or back face, or to any one of the three stencil operations; a pipeline's copy forgetting either
+        fact, and one made at once, or asynchronously when started or when polled, made as writing nothing; and a view's
+        copy, or `createView`, forgetting its texture's usage. The 32nd, a view whose texture's usage the package never
+        saw taken as made without TextureBinding, is equivalent: such a view is one made elsewhere, whose format the
+        package does not know either (`form` 0), so its pass is never held, or a surface's, which is colour.
 
 14. **Built on 2026-11-16: `queue.writeTexture`, brought forward from GPU-8** (kama 0.9.965), pulled by `@kama/graphics`'
     GFX-1 for its first texture, three.js r187's DFG table, a 16 × 16 RG16Float texture its direct light reads (kyoten's

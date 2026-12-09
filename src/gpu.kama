@@ -68,7 +68,7 @@ import {
     gpu::native::requestDeviceOf, gpu::native::deviceRequestPoll, gpu::native::deviceRequestConsumed,
     gpu::native::deviceRequestTakeDevice, gpu::native::deviceRequestMessage, gpu::native::deviceRequestDrop,
     gpu::native::mapAsync, gpu::native::mapPoll, gpu::native::mapMessage, gpu::native::mapDrop, gpu::native::mapBytes,
-    gpu::native::stateKeep, gpu::native::textureUsageAdded, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass, gpu::native::quietBegin, gpu::native::quietEnd,
+    gpu::native::stateKeep, gpu::native::readOnlyHeld, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass, gpu::native::quietBegin, gpu::native::quietEnd,
     gpu::native::samplerAddRef, gpu::native::samplerRelease, gpu::native::deviceCreateSampler,
     gpu::native::WGPUSamplerDescriptor, gpu::native::WGPUAddressMode, gpu::native::WGPUFilterMode,
     gpu::native::WGPUMipmapFilterMode, gpu::native::WGPUCompareFunction,
@@ -1207,10 +1207,6 @@ type resource Device implements Copyable<This>(bare: give) {
         d.label = labelOf(text: descriptor.labelled);
         d.usage = descriptor.uses.bits();
         d.dimension = textureDimensionValue(d: descriptor.dim);
-        // natively on Direct3D 12 below wgpu-native 30, TextureBinding under a depth or stencil texture's own usage, which
-        // its read-only attachment needs (AGENTS.gpu.md item 13); its usage and its views' are the asked one all the same
-        int32 depthOrStencil = hasDepth(format: descriptor.form) || hasStencil(format: descriptor.form) ? 1 : 0;
-        uint64 added = textureUsageAdded(state: this.hold.raw(), usage: d.usage, depth_or_stencil: depthOrStencil);
         d.size.width = descriptor.wide;
         d.size.height = descriptor.high;
         d.size.depthOrArrayLayers = descriptor.layers;
@@ -1220,9 +1216,8 @@ type resource Device implements Copyable<This>(bare: give) {
         d.viewFormatCount = cast<usize>(views.length());
         d.viewFormats = views.length() > 0 ? cast<UnsafePtr>(views.dataPtr()) : null;
         if (refused.isEmpty()) {
-            d.usage = d.usage | added;
             return Texture.fromDevice(raw: deviceCreateTexture(device: this.handle, descriptor: cast<UnsafePtr>(addr(of: d))),
-                                      block: this.hold.raw(), device: this.handle, added: added);
+                                      block: this.hold.raw(), device: this.handle);
         }
         // the handle handed back is invalid: an empty 2D RGBA8Unorm texture with no view formats, which WebGPU refuses,
         // its error dropped
@@ -1239,7 +1234,7 @@ type resource Device implements Copyable<This>(bare: give) {
         quietBegin(device: this.handle);
         UnsafePtr raw = deviceCreateTexture(device: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
         quietEnd(device: this.handle);
-        return Texture.fromDevice(raw: raw, block: this.hold.raw(), device: this.handle, added: 0);
+        return Texture.fromDevice(raw: raw, block: this.hold.raw(), device: this.handle);
     }
 
     // A shader module from WGSL (WebGPU's `createShaderModule`). It is handed back at once, as WebGPU's is: an error in
@@ -1288,16 +1283,20 @@ type resource Device implements Copyable<This>(bare: give) {
     // back is invalid (decision 9).
     public unsafe fn RenderPipeline createRenderPipeline(RenderPipelineDescriptor descriptor) {
         string refused = this.pipelineRefusal(descriptor: descriptor);
+        bool depthWritten = writesDepthOf(descriptor: descriptor);
+        bool stencilWritten = writesStencilOf(descriptor: descriptor);
         LoweredPipeline lowered = LoweredPipeline.fromDescription(descriptor: descriptor);
         if (refused.isEmpty()) {
             UnsafePtr raw = deviceCreateRenderPipeline(device: this.handle, descriptor: lowered.pointer());
-            return RenderPipeline.fromDevice(raw: raw, block: this.hold.raw());
+            return RenderPipeline.fromDevice(raw: raw, block: this.hold.raw(), writesDepth: depthWritten,
+                                             writesStencil: stencilWritten);
         }
         this.refuse(words: refused);
         quietBegin(device: this.handle);
         UnsafePtr substitute = deviceCreateRenderPipeline(device: this.handle, descriptor: lowered.substitutePointer());
         quietEnd(device: this.handle);
-        return RenderPipeline.fromDevice(raw: substitute, block: this.hold.raw());
+        return RenderPipeline.fromDevice(raw: substitute, block: this.hold.raw(), writesDepth: depthWritten,
+                                         writesStencil: stencilWritten);
     }
 
     // A render pipeline made asynchronously (WebGPU's `createRenderPipelineAsync`; AGENTS.gpu.md item 12, decision 2),
@@ -1320,7 +1319,9 @@ type resource Device implements Copyable<This>(bare: give) {
         };
         return RenderPipelineRequest.start(slot: slot, block: this.hold.raw(),
                                      vertexStage: descriptor.vertexState.shader.compilationInfo(),
-                                     fragmentStage: give fragmentStage, pool: copy this.pool);
+                                     fragmentStage: give fragmentStage, pool: copy this.pool,
+                                     writesDepth: writesDepthOf(descriptor: descriptor),
+                                     writesStencil: writesStencilOf(descriptor: descriptor));
     }
 
     // A compute pipeline as `descriptor` describes it (WebGPU's `createComputePipeline`; GPU-5). It is handed back at
@@ -1880,7 +1881,6 @@ type resource Texture implements Copyable<This>(bare: give) {
     UnsafePtr handle;
     UnsafePtr device = null;              // a reference on its device, which carries the package's refusals; null adopted
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
-    uint64 added = 0;                     // the usage the package added under the asked one (AGENTS.gpu.md item 13)
 
     friend Device::createTexture[fromDevice];
     friend SurfaceTexture::texture[fromDevice];
@@ -1888,9 +1888,8 @@ type resource Texture implements Copyable<This>(bare: give) {
     // One made elsewhere; it takes over one reference, and holds no device state. A view the package refuses of it is
     // refused unreported, since it has no device to report through.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, uint64 added) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device) {
         this.handle = raw;
-        this.added = added;
         this.device = device;
         if (device != null) { deviceAddRef(device: device); }
         this.hold = StateHold.make(block: block);
@@ -1901,7 +1900,6 @@ type resource Texture implements Copyable<This>(bare: give) {
         this.device = source.device;
         if (this.device != null) { deviceAddRef(device: this.device); }
         this.hold = copy source.hold;
-        this.added = source.added;
     }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
 
@@ -1922,10 +1920,7 @@ type resource Texture implements Copyable<This>(bare: give) {
         d.baseArrayLayer = descriptor.baseLayer;
         d.arrayLayerCount = descriptor.layersGiven ? countOf(n: descriptor.layerTotal) : ARRAY_LAYER_COUNT_UNDEFINED;
         d.aspect = aspectValue(a: descriptor.part);
-        // with no usage given, WebGPU's view takes its texture's: the asked one, so a usage the package added under it is
-        // refused as WebGPU refuses it (wgpu checks a bound view's own usage)
-        uint64 asked = this.added != 0 ? this.usage().bits() : 0;
-        uint64 viewUsage = match (descriptor.uses) { case Some(value: u): u.bits(); case None: asked; };
+        uint64 viewUsage = match (descriptor.uses) { case Some(value: u): u.bits(); case None: 0; };
         d.usage = viewUsage;
         int32 seen = d.format != 0 ? d.format : textureGetFormat(texture: this.handle);
 
@@ -1954,7 +1949,8 @@ type resource Texture implements Copyable<This>(bare: give) {
         }
         if (refused.isEmpty()) {
             return TextureView.fromDevice(raw: textureCreateView(texture: this.handle, descriptor: cast<UnsafePtr>(addr(of: d))),
-                                          block: this.hold.raw(), format: seen);
+                                          block: this.hold.raw(), format: seen,
+                                          uses: Optional::Some(value: textureGetUsage(texture: this.handle)));
         }
         // the view handed back is invalid: the texture's from one past its last mip level, which WebGPU refuses, its
         // error dropped
@@ -1966,7 +1962,7 @@ type resource Texture implements Copyable<This>(bare: give) {
         if (this.device != null) { quietBegin(device: this.device); }
         UnsafePtr raw = textureCreateView(texture: this.handle, descriptor: cast<UnsafePtr>(addr(of: past)));
         if (this.device != null) { quietEnd(device: this.device); }
-        return TextureView.fromDevice(raw: raw, block: this.hold.raw(), format: seen);
+        return TextureView.fromDevice(raw: raw, block: this.hold.raw(), format: seen, uses: Optional::None);
     }
 
     // WebGPU's `GPUTexture` attributes: what the texture was made with, as the backend holds it, whether or not the
@@ -1983,10 +1979,7 @@ type resource Texture implements Copyable<This>(bare: give) {
     public unsafe const fn Optional<TextureFormat> format() {
         return TextureFormat::fromValue(value: textureGetFormat(texture: this.handle));
     }
-    // The usage asked for: what the package added under it, natively on Direct3D 12 below wgpu-native 30, is not reported.
-    public unsafe const fn TextureUsage usage() {
-        return TextureUsage.fromBits(bits: textureGetUsage(texture: this.handle) & ~this.added);
-    }
+    public unsafe const fn TextureUsage usage() { return TextureUsage.fromBits(bits: textureGetUsage(texture: this.handle)); }
 
     unsafe ~Texture() {
         if (this.handle != null) { textureRelease(texture: this.handle); }
@@ -1997,23 +1990,27 @@ type resource Texture implements Copyable<This>(bare: give) {
 type resource TextureView implements Copyable<This>(bare: give) {
     UnsafePtr handle;
     int32 form = 0;                       // webgpu.h's number for the format it reads and writes; 0 when made elsewhere
+    Optional<uint64> textureUses = Optional::None;   // its texture's usage bits; None when the package never saw them
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
 
     friend Texture::createView[fromDevice];
     friend SurfaceTexture::view[fromDevice];
-    friend CommandEncoder::beginRenderPass[form];   // the depth-stencil attachment's aspects (decision 13)
+    // the depth-stencil attachment's aspects (decision 13), and whether its texture was made with TextureBinding (item 13)
+    friend CommandEncoder::beginRenderPass[form, textureUses];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, int32 format) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, int32 format, Optional<uint64> uses) {
         this.handle = raw;
         this.form = format;
+        this.textureUses = uses;
         this.hold = StateHold.make(block: block);
     }
     public unsafe ctor copy(ref TextureView source) {
         this.handle = source.handle;
         textureViewAddRef(textureView: this.handle);
         this.form = source.form;
+        this.textureUses = source.textureUses;
         this.hold = copy source.hold;
     }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
@@ -3127,6 +3124,8 @@ type resource RenderPipelineDescriptor {
     friend LoweredPipeline::fromDescription[...];
     friend Device::pipelineRefusal[...];
     friend Device::createRenderPipelineAsync[...];
+    friend writesDepthOf[depthState];                     // what a pass holding an aspect read-only refuses (item 13)
+    friend writesStencilOf[depthState, primitiveState];
 
     public ctor make(Layout layout, VertexState vertex) {
         this.layoutChoice = give layout;
@@ -3419,20 +3418,29 @@ type resource LoweredPipeline {
 type resource RenderPipeline implements Copyable<This>(bare: give) {
     UnsafePtr handle;
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+    // WebGPU's [[writesDepth]] and [[writesStencil]], which a pass the package holds writable in a read-only
+    // attachment's place checks itself (AGENTS.gpu.md item 13); false for one adopted, which the package never saw made
+    bool writesDepth = false;
+    bool writesStencil = false;
 
     friend Device::createRenderPipeline[fromDevice];
     friend RenderPipelineRequest::poll[fromDevice];
+    friend RenderPass::setPipeline[writesDepth, writesStencil];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, bool writesDepth, bool writesStencil) {
         this.handle = raw;
         this.hold = StateHold.make(block: block);
+        this.writesDepth = writesDepth;
+        this.writesStencil = writesStencil;
     }
     public unsafe ctor copy(ref RenderPipeline source) {
         this.handle = source.handle;
         renderPipelineAddRef(renderPipeline: this.handle);
         this.hold = copy source.hold;
+        this.writesDepth = source.writesDepth;
+        this.writesStencil = source.writesStencil;
     }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
 
@@ -3445,6 +3453,33 @@ type resource RenderPipeline implements Copyable<This>(bare: give) {
 
     unsafe ~RenderPipeline() { if (this.handle != null) { renderPipelineRelease(renderPipeline: this.handle); } }
 }
+
+// WebGPU's [[writesDepth]] of the pipeline `descriptor` describes: its depth write enabled (render pipeline creation).
+fn bool writesDepthOf(const ref RenderPipelineDescriptor descriptor) {
+    return match (descriptor.depthState) { case Some(value: s): s.depthWriteEnabled; case None: false; };
+}
+
+// WebGPU's [[writesStencil]]: a write mask that is not 0, and a face it draws, not the one it culls, whose stencil
+// changes on some outcome (render pipeline creation, as wgpu's `StencilState::is_read_only` reads it).
+fn bool writesStencilOf(const ref RenderPipelineDescriptor descriptor) {
+    bool frontCulled = match (descriptor.primitiveState.cullMode) { case Front: true; case _: false; };
+    bool backCulled = match (descriptor.primitiveState.cullMode) { case Back: true; case _: false; };
+    match (descriptor.depthState) {
+        case Some(value: s): {
+            if (s.stencilWriteMask == 0) { return false; }
+            bool front = !frontCulled && changesStencil(face: s.stencilFront);
+            bool back = !backCulled && changesStencil(face: s.stencilBack);
+            return front || back;
+        }
+        case None: { return false; }
+    };
+}
+
+// Whether a face's stencil changes on any outcome of its test.
+fn bool changesStencil(StencilFaceState face) {
+    return keepsNot(op: face.failOp) || keepsNot(op: face.depthFailOp) || keepsNot(op: face.passOp);
+}
+fn bool keepsNot(StencilOperation op) { return match (op) { case Keep: false; case _: true; }; }
 
 // ---- compute pipelines (GPU-5) -----------------------------------------------------------------------------------
 
@@ -3744,16 +3779,21 @@ type resource RenderPipelineRequest {
     CompilationRequest vertexStage;
     Optional<CompilationRequest> fragmentStage;
     Shared<CompilePool> pool;                      // natively, the isolates compiling it, held while it is pending
+    bool writesDepth;                              // the pipeline's, as its descriptor describes it (item 13)
+    bool writesStencil;
 
     friend Device::createRenderPipelineAsync[start];
 
     unsafe ctor start(UnsafePtr slot, UnsafePtr block, CompilationRequest vertexStage,
-                      Optional<CompilationRequest> fragmentStage, Shared<CompilePool> pool) {
+                      Optional<CompilationRequest> fragmentStage, Shared<CompilePool> pool, bool writesDepth,
+                      bool writesStencil) {
         this.slot = slot;
         this.hold = StateHold.make(block: block);
         this.vertexStage = give vertexStage;
         this.fragmentStage = give fragmentStage;
         this.pool = give pool;
+        this.writesDepth = writesDepth;
+        this.writesStencil = writesStencil;
     }
 
     // Pending until the pipeline is made; then Ready with it, each poll a new reference, or Failed with WebGPU's reason,
@@ -3763,7 +3803,9 @@ type resource RenderPipelineRequest {
         if (s == SEAM_PENDING) { return RenderPipelineStatus::Pending; }
         if (s == SEAM_READY) {
             return RenderPipelineStatus::Ready(pipeline: RenderPipeline.fromDevice(raw: pipelineHandle(slot: this.slot),
-                                                                         block: this.hold.raw()));
+                                                                         block: this.hold.raw(),
+                                                                         writesDepth: this.writesDepth,
+                                                                         writesStencil: this.writesStencil));
         }
         CompilationStatus v = this.vertexStage.poll();
         bool vertexPending = match (v) { case Pending: true; case _: false; };
@@ -4017,6 +4059,8 @@ type resource CommandEncoder {
         // the depth-stencil attachment, each aspect as it is given
         WGPURenderPassDepthStencilAttachment ds = WGPURenderPassDepthStencilAttachment.zero();
         bool depthStencilGiven = false;
+        bool depthHeld = false;
+        bool stencilHeld = false;
         match (descriptor.depthStencilPart) {
             case Some(value: a): {
                 depthStencilGiven = true;
@@ -4074,6 +4118,30 @@ type resource CommandEncoder {
                     }
                     case None: { }
                 };
+                // natively on Direct3D 12 below wgpu-native 30 (AGENTS.gpu.md item 13): an attachment read-only in every
+                // aspect its format has, on a texture made without TextureBinding, where wgpu 29 loses the device, is
+                // begun writable, loaded and stored, its contents as they were; the pass then refuses a pipeline writing
+                // an aspect it holds, as WebGPU refuses one where the attachment is read-only. Nothing on the web.
+                bool depthHas = match (seen) { case Some(value: f): hasDepth(format: f); case None: false; };
+                bool stencilHas = match (seen) { case Some(value: f): hasStencil(format: f); case None: false; };
+                bool whollyReadOnly = (depthHas || stencilHas) && (!depthHas || ds.depthReadOnly == 1)
+                                      && (!stencilHas || ds.stencilReadOnly == 1);
+                TextureUsage binding = TextureUsage::TextureBinding;
+                bool sampled = match (a.target.textureUses) { case Some(value: u): (u & binding.bits()) != 0; case None: true; };
+                if (whollyReadOnly && !sampled && readOnlyHeld(state: this.hold.raw()) != 0) {
+                    if (depthHas) {
+                        ds.depthReadOnly = 0;
+                        ds.depthLoadOp = WGPULoadOp::Load;
+                        ds.depthStoreOp = WGPUStoreOp::Store;
+                        depthHeld = true;
+                    }
+                    if (stencilHas) {
+                        ds.stencilReadOnly = 0;
+                        ds.stencilLoadOp = WGPULoadOp::Load;
+                        ds.stencilStoreOp = WGPUStoreOp::Store;
+                        stencilHeld = true;
+                    }
+                }
             }
             case None: { }
         };
@@ -4092,7 +4160,8 @@ type resource CommandEncoder {
         UnsafePtr heldState = this.hold.raw();
         UnsafePtr owner = this.device;
         string named = copy descriptor.labelled;
-        return RenderPass.fromDevice(raw: raw, block: heldState, device: owner, label: give named, encoder: give this);
+        return RenderPass.fromDevice(raw: raw, block: heldState, device: owner, label: give named, encoder: give this,
+                                     depthHeld: depthHeld, stencilHeld: stencilHeld);
     }
 
     // Copy a `width` × `height` region of `texture`'s first level into `buffer`, `bytesPerRow` apart (a multiple of 256).
@@ -4155,19 +4224,35 @@ type resource RenderPass {
     RenderPassHandle pass;                // declared after the encoder, so the pass is released first
     StateHold hold = StateHold.empty();   // its device's state, which its errors reach
     string labelled = "";                 // its description's label, which a refusal's words name
+    // natively, the aspects of a read-only attachment the package began writable in its place, whose writing pipelines
+    // the pass refuses itself (AGENTS.gpu.md item 13)
+    bool depthHeld = false;
+    bool stencilHeld = false;
 
     friend CommandEncoder::beginRenderPass[fromDevice];
 
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, string label, CommandEncoder encoder) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, UnsafePtr device, string label, CommandEncoder encoder,
+                           bool depthHeld, bool stencilHeld) {
         this.encoder = give encoder;
         this.pass = RenderPassHandle.make(raw: raw, device: device);
         this.hold = StateHold.make(block: block);
         this.labelled = give label;
+        this.depthHeld = depthHeld;
+        this.stencilHeld = stencilHeld;
     }
     public unsafe const fn UnsafePtr raw() { return this.pass.raw(); }
 
-    // Draw with `pipeline` from here on (WebGPU's `setPipeline`).
+    // Draw with `pipeline` from here on (WebGPU's `setPipeline`). One writing an aspect the package holds writable in a
+    // read-only attachment's place (AGENTS.gpu.md item 13) is refused as WebGPU refuses it there, and never set.
     public unsafe fn void setPipeline(const ref RenderPipeline pipeline) {
+        if (this.depthHeld && pipeline.writesDepth) {
+            this.refuse(words: this.named() + " holds its depth read-only, and the pipeline set in it writes depth: WebGPU refuses it");
+            return;
+        }
+        if (this.stencilHeld && pipeline.writesStencil) {
+            this.refuse(words: this.named() + " holds its stencil read-only, and the pipeline set in it writes stencil: WebGPU refuses it");
+            return;
+        }
         renderPassEncoderSetPipeline(renderPassEncoder: this.pass.raw(), pipeline: pipeline.raw());
     }
 
@@ -4888,13 +4973,13 @@ type resource SurfaceTexture {
     public unsafe fn TextureView view() {
         int32 seen = this.viewAs != 0 ? this.viewAs : textureGetFormat(texture: this.image);
         return TextureView.fromDevice(raw: textureViewIn(texture: this.image, format: this.viewAs), block: this.hold.raw(),
-                                      format: seen);
+                                      format: seen, uses: Optional::None);
     }
 
     // The frame's texture itself, to copy from when the configured usage allows it.
     public unsafe fn Texture texture() {
         textureAddRef(texture: this.image);
-        return Texture.fromDevice(raw: this.image, block: this.hold.raw(), device: this.device, added: 0);
+        return Texture.fromDevice(raw: this.image, block: this.hold.raw(), device: this.device);
     }
 
     // Show the frame; it is spent, and its texture released after the present. Once the window is closed it is dropped

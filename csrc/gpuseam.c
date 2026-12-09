@@ -65,7 +65,7 @@ struct gpuseam_state {
     int32_t count;
     int64_t dropped;                    // what did not fit since the last drain
     atomic_int lost;                    // 0, else GPUSEAM_LOSS_*, published once the message is kept
-    atomic_int depth_binding;           // natively, 1 where a depth or stencil texture made for rendering is given TextureBinding
+    atomic_int read_only_held;          // natively, 1 where a read-only attachment on a texture made without TextureBinding is begun writable
     char *lost_message;
     int32_t lost_length;
     gpuseam_scope *top;                 // its error scopes, the innermost first, of every thread (each holds the block)
@@ -218,7 +218,7 @@ static gpuseam_state *state_new(int32_t watched) {
     atomic_init(&s->holders, 1);
     atomic_flag_clear(&s->lock);
     atomic_init(&s->lost, 0);
-    atomic_init(&s->depth_binding, 0);
+    atomic_init(&s->read_only_held, 0);
     s->watched = watched;
     atomic_fetch_add_explicit(&g_states_alive, 1, memory_order_relaxed);
     return s;
@@ -826,11 +826,9 @@ static int32_t loses_read_only_depth(WGPUAdapter adapter) {
 }
 #endif
 
-uint64_t gpuseam_texture_usage_added(gpuseam_state *s, uint64_t usage, int32_t depth_or_stencil) {
-    if (s == NULL || !depth_or_stencil) return 0;
-    if ((usage & WGPUTextureUsage_RenderAttachment) == 0) return 0;
-    if ((usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_TransientAttachment)) != 0) return 0;
-    return atomic_load_explicit(&s->depth_binding, memory_order_relaxed) != 0 ? (uint64_t)WGPUTextureUsage_TextureBinding : 0;
+int32_t gpuseam_read_only_held(gpuseam_state *s) {
+    if (s == NULL) return 0;
+    return atomic_load_explicit(&s->read_only_held, memory_order_relaxed) != 0;
 }
 
 // ---- a device that can no longer take work ---------------------------------------------------------------------------
@@ -964,7 +962,7 @@ gpuseam_device_request *gpuseam_adapter_request_device(WGPUInstance instance, WG
 #ifdef __EMSCRIPTEN__
     gpuseam_state_hold(r->errors);   // the lost callback's, released when it fires
 #else
-    atomic_store_explicit(&r->errors->depth_binding, loses_read_only_depth(adapter), memory_order_relaxed);
+    atomic_store_explicit(&r->errors->read_only_held, loses_read_only_depth(adapter), memory_order_relaxed);
 #endif
     atomic_init(&r->state, GPUSEAM_PENDING);
     if (instance != NULL) wgpuInstanceAddRef(instance);

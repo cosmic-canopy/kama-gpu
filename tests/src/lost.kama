@@ -6,19 +6,25 @@
 //   finished before the loss is not submitted after it, and the device says it is lost;
 // - what was a real loss: on the fallback adapter, a pass that tests a stored depth through a read-only attachment, then
 //   its copy mapped. wgpu-native v29's D3D12 loses the device there (WARP natively on Windows) on a depth texture made
-//   for rendering alone, so the package adds TextureBinding under one, its usage still the asked one (item 13's stopgap
-//   until wgpu-native 30), and every leg must draw it; a loss is still said in its words, the program going on.
+//   without TextureBinding, so the package begins such an attachment writable, loaded and stored (item 13's stopgap
+//   until wgpu-native 30), and every leg must draw it, the depth as it was; a loss is still said in its words, the
+//   program going on. Every texture is made with the usage asked, nothing added under it.
+// - item 13's held attachments, on the same device: a pipeline writing an aspect a read-only attachment holds is a
+//   validation error, as WebGPU makes it, a pipeline asked for asynchronously too, and one writing no stencil by its
+//   mask or by its culled face is taken; where the package holds the attachment writable the refusal is in its words,
+//   elsewhere the implementation's. An attachment read-only in one aspect alone is the implementation's to check.
 //
 // They report through `Verdicts`, which the check reads each tick, as the pass cases do.
 
 import {
     core::println,
-    std::collections::DynamicArray, std::memory::replace,
+    std::collections::DynamicArray, std::memory::replace, std::time::Instant, std::time::monotonicNow,
     gpu::Instance, gpu::Adapter, gpu::AdapterOptions, gpu::AdapterRequest, gpu::AdapterStatus, gpu::PowerPreference,
     gpu::Device, gpu::Queue, gpu::DeviceRequest, gpu::DeviceStatus, gpu::GpuError, gpu::DeviceLoss,
     gpu::CommandEncoder, gpu::CommandBuffer, gpu::RenderPass, gpu::Color,
     gpu::RenderPassDescriptor, gpu::ColorAttachment, gpu::LoadOp, gpu::StoreOp, gpu::DepthStencilAttachment,
-    gpu::DepthAccess,
+    gpu::DepthAccess, gpu::DepthLoad, gpu::StencilAccess, gpu::StencilLoad, gpu::CullMode, gpu::StencilOperation,
+    gpu::RenderPipelineRequest, gpu::RenderPipelineStatus,
     gpu::Buffer, gpu::BufferDescriptor, gpu::BufferUsage, gpu::BufferRead, gpu::ReadStatus,
     gpu::Texture, gpu::TextureDescriptor, gpu::TextureViewDescriptor, gpu::TextureView, gpu::TextureFormat,
     gpu::TextureUsage, gpu::CompareFunction, gpu::ShaderModuleDescriptor, gpu::ShaderModule,
@@ -27,11 +33,12 @@ import {
     gpu::BindGroup, gpu::BindGroupLayout, gpu::BindGroupLayoutDescriptor, gpu::BindGroupDescriptor, gpu::BindingLayout,
     gpu::BindingResource, gpu::TextureBindingLayout, gpu::TextureSampleType, gpu::ShaderStage,
     gpu::ErrorFilter, gpu::ErrorScope, gpu::ScopePop, gpu::PopStatus, gpu::AdapterInfo, gpu::Backend,
-    Verdicts, readOptions, destroyDevice, wgpuNativeMajor, madeUsage,
+    Verdicts, readOptions, destroyDevice, wgpuNativeMajor, madeUsage, addViewRef,
 };
 export { LostRun };
 
 comptime int32 SETTLE = 120;   // the most ticks a request, a map or a loss is waited for
+comptime int64 ASYNC_WAIT_MS = 20000;   // the longest an asynchronous pipeline is waited for, by the clock: natively a tick is no time
 comptime uint32 SIDE = 4;      // a target is SIDE by SIDE texels
 comptime uint32 ROW = 256;     // a copied row's bytes: WebGPU's alignment
 
@@ -53,6 +60,7 @@ fn string lossSaid(const ref Optional<DeviceLoss> loss) {
 type resource LostRun {
     int32 stage = 0;
     int32 waited = 0;
+    Instant since = monotonicNow();   // when the stage began
     bool optional;     // `--adapter-optional`: no adapter here at all is a skip
     bool none;         // `--no-fallback-adapter`: this leg offers no fallback adapter, so the real loss is not tried
     Verdicts found;
@@ -64,6 +72,12 @@ type resource LostRun {
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> reading = Optional::None;
     Optional<ScopePop> sampling = Optional::None;     // the scope around binding the depth texture to a shader
+    Optional<Buffer> depthReadback = Optional::None;  // the read-only pass's depth, copied out after it
+    Optional<BufferRead> depthReading = Optional::None;
+    Optional<Buffer> stencilReadback = Optional::None;   // a stencil cleared, then held read-only, copied out
+    Optional<BufferRead> stencilReading = Optional::None;
+    DynamicArray<HeldCase> held = DynamicArray.empty();             // item 13's held attachments, each in its scope
+    Optional<RenderPipelineRequest> asyncWriter = Optional::None;   // a pipeline writing depth, asked asynchronously
     Optional<CommandBuffer> early = Optional::None;   // finished before its device was destroyed
 
     public ctor make(bool adapterOptional, bool noFallbackAdapter) {
@@ -79,7 +93,7 @@ type resource LostRun {
         this.waited = this.waited + 1;
         if (this.stage == 0) { this.open(fallback: false, next: 1); }
         else if (this.stage == 1) { this.awaitAdapter(next: 2); }
-        else if (this.stage == 2) { this.awaitDevice(next: 3); }
+        else if (this.stage == 2) { this.awaitDevice(next: 20); }
         else if (this.stage == 3) { this.destroyThenMap(); }
         else if (this.stage == 4) { this.awaitDestroyedMap(); }
         else if (this.stage == 5) { this.awaitLoss(); }
@@ -88,8 +102,20 @@ type resource LostRun {
         else if (this.stage == 12) { this.awaitDevice(next: 13); }
         else if (this.stage == 13) { this.readOnlyPass(); }
         else if (this.stage == 14) { this.awaitReadOnlyMap(); }
+        else if (this.stage == 15) { this.heldPasses(first: false, next: 16); }
+        else if (this.stage == 16) { this.awaitAsyncWriter(first: false, next: 17); }
+        else if (this.stage == 17) { this.awaitHeld(first: false, next: 999); }
+        else if (this.stage == 20) { this.heldPasses(first: true, next: 21); }
+        else if (this.stage == 21) { this.awaitAsyncWriter(first: true, next: 22); }
+        else if (this.stage == 22) { this.awaitHeld(first: true, next: 3); }
         if (this.stage == 999) {
             this.early = Optional::None;
+            this.asyncWriter = Optional::None;
+            this.held = DynamicArray.empty();
+            this.depthReading = Optional::None;
+            this.depthReadback = Optional::None;
+            this.stencilReading = Optional::None;
+            this.stencilReadback = Optional::None;
             this.sampling = Optional::None;
             this.reading = Optional::None;
             this.readback = Optional::None;
@@ -103,7 +129,7 @@ type resource LostRun {
         return false;
     }
 
-    unsafe fn void next(int32 to) { this.stage = to; this.waited = 0; }
+    unsafe fn void next(int32 to) { this.stage = to; this.waited = 0; this.since = monotonicNow(); }
 
     // A fresh instance's adapter, the fallback one when `fallback`.
     unsafe fn void open(bool fallback, int32 next) {
@@ -176,8 +202,8 @@ type resource LostRun {
         Optional<BufferRead> started = Optional::None;
         match (this.device) {
             case Some(value: d): {
-                this.found.add(name: "on the adapter asked for first, the package adds TextureBinding under a depth or stencil texture made for rendering on Direct3D 12 below wgpu-native 30, and nothing anywhere else",
-                               why: addedUnder(d: d));
+                this.found.add(name: "on the adapter asked for first, the package makes every texture with the usage asked, nothing added under it",
+                               why: madeAsAsked(d: d));
                 Buffer b = d.createBuffer(descriptor: BufferDescriptor.make(size: 256, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
                 CommandEncoder encoder = d.createCommandEncoder();
                 this.early = Optional::Some(value: give encoder.finish());
@@ -240,11 +266,15 @@ type resource LostRun {
     unsafe fn void realLoss() { this.open(fallback: true, next: 11); }
 
     // Depth cleared to 0.5 and stored; then a triangle at 0.25 through a less test and a read-only depth attachment; its
-    // colour copied out and mapped. The command buffer whose finish failed is never submitted (item 2's decision 3); the
-    // map is what reached wgpu-native's panic.
+    // colour and its depth copied out and mapped. The command buffer whose finish failed is never submitted (item 2's
+    // decision 3); the map is what reached wgpu-native's panic.
     unsafe fn void readOnlyPass() {
         Optional<Buffer> made = Optional::None;
         Optional<BufferRead> started = Optional::None;
+        Optional<Buffer> depthMade = Optional::None;
+        Optional<BufferRead> depthStarted = Optional::None;
+        Optional<Buffer> stencilMade = Optional::None;
+        Optional<BufferRead> stencilStarted = Optional::None;
         match (this.device) {
             case Some(value: d): {
                 ShaderModuleDescriptor md = ShaderModuleDescriptor.make(wgsl: lostWgsl());
@@ -257,20 +287,19 @@ type resource LostRun {
                 p.depthStencil(state: DepthStencilState.make(format: TextureFormat::Depth32Float, depthWriteEnabled: false, depthCompare: CompareFunction::Less));
                 RenderPipeline tested = d.createRenderPipeline(descriptor: give p);
                 Texture color = lostTexture(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc);
-                Texture depth = lostTexture(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment);
-                // A texture reports the usage it was made with, whatever the package adds under it: natively on Direct3D 12
-                // below wgpu-native 30, TextureBinding (AGENTS.gpu.md item 13, the read-only depth's stopgap).
-                TextureUsage forRendering = TextureUsage::RenderAttachment;
-                uint64 wanted = forRendering.bits();
+                // made without TextureBinding, as the depth Direct3D 12 below wgpu-native 30 loses the device at; copied out
+                Texture depth = lostTexture(d: d, format: TextureFormat::Depth32Float,
+                                            usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc);
+                TextureUsage asked = TextureUsage::RenderAttachment | TextureUsage::CopySrc;
+                uint64 wanted = asked.bits();
                 uint64 reported = depth.usage().bits();
                 string usageWhy = "";
                 if (reported != wanted) { usageWhy = "it reports the usage bits ${reported}, where it was made with ${wanted}"; }
-                this.found.add(name: "a depth texture made for rendering alone reports that usage alone, whatever the package adds under it",
+                this.found.add(name: "a depth texture made without TextureBinding reports the usage it was made with",
                                why: give usageWhy);
-                this.found.add(name: "on the fallback adapter, the package adds TextureBinding under a depth or stencil texture made for rendering on Direct3D 12 below wgpu-native 30, and nothing anywhere else",
-                               why: addedUnder(d: d));
-                // ...and is refused as a shader's texture, as WebGPU refuses it: what the package adds never reaches the
-                // program. Its view's usage is the asked one, which wgpu checks a bound view against.
+                this.found.add(name: "on the fallback adapter, the package makes every texture with the usage asked, nothing added under it",
+                               why: madeAsAsked(d: d));
+                // ...and is refused as a shader's texture, as WebGPU refuses it.
                 ErrorScope around = d.pushErrorScope(filter: ErrorFilter::Validation);
                 TextureBindingLayout sampledDepth = TextureBindingLayout.make();
                 sampledDepth.sampleType = TextureSampleType::Depth;
@@ -285,7 +314,7 @@ type resource LostRun {
                     case Ok(value: answer): { this.sampling = Optional::Some(value: give answer); }
                     case Err(error: e): {
                         string said = e.message();
-                        this.found.add(name: "a depth texture made for rendering alone is refused as a shader's texture", why: "the scope's pop was refused: " + said);
+                        this.found.add(name: "a depth texture made without TextureBinding is refused as a shader's texture", why: "the scope's pop was refused: " + said);
                     }
                 };
                 uint64 bytes = cast<uint64>(ROW) * cast<uint64>(SIDE);
@@ -305,6 +334,25 @@ type resource LostRun {
                 second.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
                 encoder = give second.end();
                 encoder.copyTextureToBuffer(texture: color, buffer: b, width: SIDE, height: SIDE, bytesPerRow: ROW);
+                Buffer db = d.createBuffer(descriptor: BufferDescriptor.make(size: bytes, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
+                encoder.copyTextureToBuffer(texture: depth, buffer: db, width: SIDE, height: SIDE, bytesPerRow: ROW);
+                // a stencil made without TextureBinding: cleared to 7 and stored, then held read-only, then copied out
+                Texture stencil = lostTexture(d: d, format: TextureFormat::Stencil8,
+                                              usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc);
+                DepthStencilAttachment stencilCleared = DepthStencilAttachment.make(view: lostView(t: stencil));
+                stencilCleared.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 7), store: StoreOp::Store));
+                RenderPassDescriptor stencilClearing = RenderPassDescriptor.make();
+                stencilClearing.depthStencil(attachment: give stencilCleared);
+                RenderPass third = give encoder.beginRenderPass(descriptor: give stencilClearing);
+                encoder = give third.end();
+                DepthStencilAttachment stencilHeld = DepthStencilAttachment.make(view: lostView(t: stencil));
+                stencilHeld.stencil(access: StencilAccess::ReadOnly);
+                RenderPassDescriptor stencilHolding = RenderPassDescriptor.make();
+                stencilHolding.depthStencil(attachment: give stencilHeld);
+                RenderPass fourth = give encoder.beginRenderPass(descriptor: give stencilHolding);
+                encoder = give fourth.end();
+                Buffer sb = d.createBuffer(descriptor: BufferDescriptor.make(size: bytes, usage: BufferUsage::MapRead | BufferUsage::CopyDst));
+                encoder.copyTextureToBuffer(texture: stencil, buffer: sb, width: SIDE, height: SIDE, bytesPerRow: ROW);
                 CommandBuffer commands = give encoder.finish();
                 match (this.queue) {
                     case Some(value: q): { q.submit(commands: give commands); }
@@ -312,24 +360,72 @@ type resource LostRun {
                 };
                 started = Optional::Some(value: b.mapRead(offset: 0, size: bytes));
                 made = Optional::Some(value: give b);
+                depthStarted = Optional::Some(value: db.mapRead(offset: 0, size: bytes));
+                depthMade = Optional::Some(value: give db);
+                stencilStarted = Optional::Some(value: sb.mapRead(offset: 0, size: bytes));
+                stencilMade = Optional::Some(value: give sb);
             }
             case None: { }
         };
         this.readback = give made;
         this.reading = give started;
+        this.depthReadback = give depthMade;
+        this.depthReading = give depthStarted;
+        this.stencilReadback = give stencilMade;
+        this.stencilReading = give stencilStarted;
         this.next(to: 14);
     }
 
-    // The texel drawn. Natively on Direct3D 12 below wgpu-native 30 the package adds TextureBinding to the depth texture, so
-    // the pass that lost the device draws (wgpu #9346, first in wgpu 30; AGENTS.gpu.md item 13). A loss is still said in
-    // its words, the program here to say it.
+    // The texel drawn, and the depth as it was. Natively on Direct3D 12 below wgpu-native 30 the package begins the
+    // read-only attachment writable, loaded and stored, so the pass that lost the device draws (wgpu #9346, first in wgpu
+    // 30; AGENTS.gpu.md item 13). A loss is still said in its words, the program here to say it.
     unsafe fn void awaitReadOnlyMap() {
         match (this.device) { case Some(value: d): { d.poll(wait: true); } case None: { } };
         ReadStatus s = match (this.reading) { case Some(value: r): r.poll(); case None: ReadStatus::Failed(error: GpuError::Taken); };
         bool pending = match (s) { case Pending: true; case _: false; };
+        ReadStatus ds = match (this.depthReading) { case Some(value: r): r.poll(); case None: ReadStatus::Failed(error: GpuError::Taken); };
+        bool depthPending = match (ds) { case Pending: true; case _: false; };
+        ReadStatus ss = match (this.stencilReading) { case Some(value: r): r.poll(); case None: ReadStatus::Failed(error: GpuError::Taken); };
+        bool stencilPending = match (ss) { case Pending: true; case _: false; };
         PopStatus sampled = match (this.sampling) { case Some(value: p): p.poll(); case None: PopStatus::Ready(caught: Optional::None); };
         bool scopePending = match (sampled) { case Pending: true; case _: false; };
-        if ((pending || scopePending) && this.waited < SETTLE) { return; }
+        if ((pending || depthPending || stencilPending || scopePending) && this.waited < SETTLE) { return; }
+        // the depth after the read-only pass: 0.5, the clear, in every texel read (a float32, little-endian)
+        string depthWhy = "";
+        match (ds) {
+            case Pending: { depthWhy = "the depth's map never settled"; }
+            case Ready: {
+                DynamicArray<uint8> all = match (this.depthReading) { case Some(value: r): r.bytes(); case None: DynamicArray.empty(); };
+                isize at = 0;
+                while (at < cast<isize>(SIDE) * 4 && depthWhy.isEmpty()) {
+                    if (all.length() < at + 4 || all[at] != 0 || all[at + 1] != 0 || all[at + 2] != 0 || all[at + 3] != 63) {
+                        depthWhy = "the depth at byte ${at} of its first row is not 0.5, the clear";
+                    }
+                    at = at + 4;
+                }
+            }
+            case Failed(error: e): { string said = e.message(); depthWhy = "the depth's map failed: " + said; }
+        };
+        this.depthReading = Optional::None;
+        this.depthReadback = Optional::None;
+        this.found.add(name: "a read-only depth pass on the fallback adapter leaves its depth as it was", why: give depthWhy);
+        // the stencil after its read-only pass: 7, the clear, in every texel of the first row
+        string stencilWhy = "";
+        match (ss) {
+            case Pending: { stencilWhy = "the stencil's map never settled"; }
+            case Ready: {
+                DynamicArray<uint8> all = match (this.stencilReading) { case Some(value: r): r.bytes(); case None: DynamicArray.empty(); };
+                isize at = 0;
+                while (at < cast<isize>(SIDE) && stencilWhy.isEmpty()) {
+                    if (all.length() <= at || all[at] != 7) { stencilWhy = "the stencil at texel ${at} of its first row is not 7, the clear"; }
+                    at = at + 1;
+                }
+            }
+            case Failed(error: e): { string said = e.message(); stencilWhy = "the stencil's map failed: " + said; }
+        };
+        this.stencilReading = Optional::None;
+        this.stencilReadback = Optional::None;
+        this.found.add(name: "a read-only stencil pass on the fallback adapter leaves its stencil as it was", why: give stencilWhy);
         bool asked = this.sampling.isSome();
         string refusal = "";
         match (give sampled) {
@@ -337,14 +433,14 @@ type resource LostRun {
             case Failed(error: e): { string said = e.message(); refusal = "the scope's pop failed: " + said; }
             case Ready(caught: c): {
                 match (give c) {
-                    case Some(value: report): { refusal = ""; string words = report.message(); if (asked) { println(s: "info a depth texture made for rendering alone, bound as a shader's texture: " + words); } }
+                    case Some(value: report): { refusal = ""; string words = report.message(); if (asked) { println(s: "info a depth texture made without TextureBinding, bound as a shader's texture: " + words); } }
                     case None: { refusal = "the bind group was made, where WebGPU refuses a texture made without TextureBinding"; }
                 };
             }
         };
         if (asked) {
             this.sampling = Optional::None;
-            this.found.add(name: "a depth texture made for rendering alone is refused as a shader's texture", why: copy refusal);
+            this.found.add(name: "a depth texture made without TextureBinding is refused as a shader's texture", why: copy refusal);
         }
         Optional<DeviceLoss> loss = match (this.device) { case Some(value: d): d.lost(); case None: Optional::None; };
         string why = "";
@@ -363,9 +459,314 @@ type resource LostRun {
         };
         this.reading = Optional::None;
         this.readback = Optional::None;
-        this.found.add(name: "a read-only depth pass on the fallback adapter, its depth texture made for rendering alone, draws, and a map after it answers", why: give why);
-        this.next(to: 999);
+        this.found.add(name: "a read-only depth pass on the fallback adapter, its depth texture made without TextureBinding, draws, and a map after it answers", why: give why);
+        this.next(to: loss.isSome() ? 999 : 15);
     }
+
+    // Item 13's held attachments, each pass in a validation scope of its own: a pipeline writing an aspect a read-only
+    // attachment holds is refused, one writing none is taken, and a pipeline writing depth is asked for asynchronously
+    // too. Where the package begins such an attachment writable (natively on Direct3D 12 below wgpu-native 30) the
+    // refusal is in its words; elsewhere the implementation refuses it in its own.
+    unsafe fn void heldPasses(bool first, int32 next) {
+        string adapter = whichAdapter(first: first);
+        match (this.device) {
+            case Some(value: d): {
+                AdapterInfo info = d.adapterInfo();
+                bool d3d12 = match (info.backend()) { case D3D12: true; case _: false; };
+                int32 major = wgpuNativeMajor();
+                bool here = d3d12 && major >= 0 && major < 30;
+                string whose = here ? "the package's" : "the implementation's";
+                println(s: "info ${adapter}a read-only attachment on a texture made without TextureBinding: refused in ${whose} words (wgpu-native ${major}, -1 on the web)");
+                TextureUsage forRendering = TextureUsage::RenderAttachment;
+                TextureUsage sampledToo = TextureUsage::RenderAttachment | TextureUsage::TextureBinding;
+                DepthStencilState depthWriting = DepthStencilState.make(format: TextureFormat::Depth32Float, depthWriteEnabled: true, depthCompare: CompareFunction::Less);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: depthWriting, cull: CullMode::None),
+                                             format: TextureFormat::Depth32Float, usage: forRendering, depthReadOnly: true,
+                                             stencilReadOnly: false, adopted: false,
+                                             name: adapter + "a pipeline that writes depth, set in a pass holding its depth read-only, is a validation error naming depth, as WebGPU makes it",
+                                             due: true, aspect: "depth", held: here));
+                DepthStencilState stencilWriting = stencilState(format: TextureFormat::Stencil8, fail: StencilOperation::Keep,
+                                                                depthFail: StencilOperation::Keep, pass: StencilOperation::Replace, front: true, back: true);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: stencilWriting, cull: CullMode::None),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline that writes stencil, set in a pass holding its stencil read-only, is a validation error naming stencil",
+                                             due: true, aspect: "stencil", held: here));
+                DepthStencilState onFail = stencilState(format: TextureFormat::Stencil8, fail: StencilOperation::Replace,
+                                                        depthFail: StencilOperation::Keep, pass: StencilOperation::Keep, front: true, back: true);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: onFail, cull: CullMode::None),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline whose stencil changes only where its test fails writes stencil, and a pass holding its stencil read-only refuses it",
+                                             due: true, aspect: "stencil", held: here));
+                DepthStencilState onDepthFail = stencilState(format: TextureFormat::Stencil8, fail: StencilOperation::Keep,
+                                                             depthFail: StencilOperation::IncrementClamp, pass: StencilOperation::Keep, front: true, back: true);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: onDepthFail, cull: CullMode::None),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline whose stencil changes only where depth fails writes stencil, and a pass holding its stencil read-only refuses it",
+                                             due: true, aspect: "stencil", held: here));
+                DepthStencilState masked = stencilWriting;
+                masked.stencilWriteMask = 0;
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: masked, cull: CullMode::None),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline whose stencil write mask is 0 writes no stencil, and a pass holding its stencil read-only takes it",
+                                             due: false, aspect: "stencil", held: here));
+                DepthStencilState frontOnly = stencilState(format: TextureFormat::Stencil8, fail: StencilOperation::Keep,
+                                                           depthFail: StencilOperation::Keep, pass: StencilOperation::Replace, front: true, back: false);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: frontOnly, cull: CullMode::Front),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline that writes stencil only on the front face, which it culls, writes no stencil, and a pass holding its stencil read-only takes it",
+                                             due: false, aspect: "stencil", held: here));
+                DepthStencilState backOnly = stencilState(format: TextureFormat::Stencil8, fail: StencilOperation::Keep,
+                                                          depthFail: StencilOperation::Keep, pass: StencilOperation::Replace, front: false, back: true);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: backOnly, cull: CullMode::Back),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline that writes stencil only on the back face, which it culls, writes no stencil, and a pass holding its stencil read-only takes it",
+                                             due: false, aspect: "stencil", held: here));
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: backOnly, cull: CullMode::Front),
+                                             format: TextureFormat::Stencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline that writes stencil on the back face, which it draws, set in a pass holding its stencil read-only, is a validation error naming stencil",
+                                             due: true, aspect: "stencil", held: here));
+                DepthStencilState mixedDepth = DepthStencilState.make(format: TextureFormat::Depth24PlusStencil8, depthWriteEnabled: true, depthCompare: CompareFunction::Less);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: mixedDepth, cull: CullMode::None),
+                                             format: TextureFormat::Depth24PlusStencil8, usage: forRendering, depthReadOnly: true,
+                                             stencilReadOnly: false, adopted: false,
+                                             name: adapter + "a pipeline that writes depth, in a pass holding its depth read-only and writing its stencil, is a validation error naming depth, the implementation's",
+                                             due: true, aspect: "depth", held: false));
+                DepthStencilState mixedStencil = stencilState(format: TextureFormat::Depth24PlusStencil8, fail: StencilOperation::Keep,
+                                                              depthFail: StencilOperation::Keep, pass: StencilOperation::Replace, front: true, back: true);
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: mixedStencil, cull: CullMode::None),
+                                             format: TextureFormat::Depth24PlusStencil8, usage: forRendering, depthReadOnly: false,
+                                             stencilReadOnly: true, adopted: false,
+                                             name: adapter + "a pipeline that writes stencil, in a pass holding its stencil read-only and writing its depth, is a validation error naming stencil, the implementation's",
+                                             due: true, aspect: "stencil", held: false));
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: depthWriting, cull: CullMode::None),
+                                             format: TextureFormat::Depth32Float, usage: sampledToo, depthReadOnly: true,
+                                             stencilReadOnly: false, adopted: false,
+                                             name: adapter + "a pipeline that writes depth, in a read-only pass on a texture made with TextureBinding, is a validation error naming depth, the implementation's",
+                                             due: true, aspect: "depth", held: false));
+                this.held.add(item: heldPass(d: d, pipeline: heldPipeline(d: d, state: depthWriting, cull: CullMode::None),
+                                             format: TextureFormat::Depth32Float, usage: sampledToo, depthReadOnly: true,
+                                             stencilReadOnly: false, adopted: true,
+                                             name: adapter + "a pipeline that writes depth, in a read-only pass on a view made elsewhere, is a validation error naming depth, the implementation's, since the package never saw its texture's usage",
+                                             due: true, aspect: "depth", held: false));
+                this.asyncWriter = Optional::Some(value: d.createRenderPipelineAsync(descriptor: heldPipeline(d: d, state: depthWriting, cull: CullMode::None)));
+                this.next(to: next);
+            }
+            case None: { this.next(to: 999); }
+        };
+    }
+
+    // The pipeline asked for asynchronously, ready, set in a pass holding its depth read-only.
+    unsafe fn void awaitAsyncWriter(bool first, int32 next) {
+        string adapter = whichAdapter(first: first);
+        match (this.device) { case Some(value: d): { d.poll(wait: false); } case None: { } };
+        RenderPipelineStatus s = match (this.asyncWriter) { case Some(value: r): r.poll(); case None: RenderPipelineStatus::Pending; };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (pending && (this.waited < SETTLE || this.since.elapsed().asMillis() < ASYNC_WAIT_MS)) { return; }
+        string name = adapter + "a pipeline that writes depth, made asynchronously, set in a pass holding its depth read-only, is a validation error naming depth";
+        Optional<RenderPipeline> ready = Optional::None;
+        match (give s) {
+            case Ready(pipeline: p): { ready = Optional::Some(value: give p); }
+            case Failed(error: e): { string said = e.message(); this.found.add(name: copy name, why: "the pipeline failed: " + said); }
+            case Pending: { this.found.add(name: copy name, why: "the pipeline was still pending after ${ASYNC_WAIT_MS} ms"); }
+        };
+        match (this.device) {
+            case Some(value: d): {
+                AdapterInfo info = d.adapterInfo();
+                bool d3d12 = match (info.backend()) { case D3D12: true; case _: false; };
+                int32 major = wgpuNativeMajor();
+                bool here = d3d12 && major >= 0 && major < 30;
+                match (ready) {
+                    case Some(value: p): {
+                        this.held.add(item: heldPassWith(d: d, pipeline: p, format: TextureFormat::Depth32Float,
+                                                         usage: TextureUsage::RenderAttachment, depthReadOnly: true,
+                                                         stencilReadOnly: false, adopted: false, name: copy name, due: true,
+                                                         aspect: "depth", held: here));
+                    }
+                    case None: { }
+                };
+            }
+            case None: { }
+        };
+        this.asyncWriter = Optional::None;
+        this.next(to: next);
+    }
+
+    // Every held case's scope answered: each its verdict, then the device still working.
+    unsafe fn void awaitHeld(bool first, int32 next) {
+        string adapter = whichAdapter(first: first);
+        match (this.device) { case Some(value: d): { d.poll(wait: true); } case None: { } };
+        bool pending = false;
+        isize i = 0;
+        while (i < this.held.length()) { if (this.held[i].settle()) { pending = true; } i = i + 1; }
+        if (pending && this.waited < SETTLE) { return; }
+        i = 0;
+        while (i < this.held.length()) {
+            string name = copy this.held[i].name();
+            string why = this.held[i].verdict();
+            this.found.add(name: give name, why: give why);
+            i = i + 1;
+        }
+        Optional<DeviceLoss> loss = match (this.device) { case Some(value: d): d.lost(); case None: Optional::None; };
+        this.found.add(name: adapter + "after item 13's held attachments the device keeps working",
+                       why: loss.isSome() ? "the device was lost, " + lossSaid(loss: loss) : "");
+        this.held = DynamicArray.empty();
+        this.next(to: next);
+    }
+}
+
+// One pass of item 13's held attachments, inside a validation scope of its own: what it holds, the scope's answer,
+// whether a refusal is due, the aspect it names, and whether the package holds the attachment writable, so that a
+// refusal is in the package's words ("the render pass '…'") rather than the implementation's.
+type resource HeldCase {
+    string label;
+    Optional<ScopePop> pop;
+    string failure;
+    bool due;
+    string aspect;
+    bool held;
+    bool settled = false;
+    Optional<string> caught = Optional::None;
+
+    public ctor make(string name, Optional<ScopePop> pop, string failure, bool due, string aspect, bool held) {
+        this.label = give name;
+        this.pop = give pop;
+        this.failure = give failure;
+        this.due = due;
+        this.aspect = give aspect;
+        this.held = held;
+        if (!this.failure.isEmpty()) { this.settled = true; }
+    }
+
+    public const fn const ref string name() { return this.label; }
+
+    // Poll the scope once: true while its answer is still to come.
+    public unsafe fn bool settle() {
+        if (this.settled) { return false; }
+        PopStatus s = match (this.pop) { case Some(value: p): p.poll(); case None: PopStatus::Ready(caught: Optional::None); };
+        match (give s) {
+            case Pending: { return true; }
+            case Failed(error: e): { string said = e.message(); this.failure = "the scope's pop failed: " + said; }
+            case Ready(caught: c): {
+                match (give c) {
+                    case Some(value: report): { this.caught = Optional::Some(value: report.message()); }
+                    case None: { }
+                };
+            }
+        };
+        this.settled = true;
+        return false;
+    }
+
+    // "" when the scope answered as due.
+    public fn string verdict() {
+        if (!this.failure.isEmpty()) { return copy this.failure; }
+        if (!this.settled) { return "the scope never answered"; }
+        string a = copy this.aspect;
+        return match (this.caught) {
+            case None: this.due ? "the pass was taken, where WebGPU refuses a pipeline writing ${a} in it" : "";
+            case Some(value: w): verdictOf(words: w, due: this.due, aspect: a, held: this.held);
+        };
+    }
+}
+
+fn string whichAdapter(bool first) { return first ? "on the adapter asked for first, " : "on the fallback adapter, "; }
+
+fn string verdictOf(const ref string words, bool due, const ref string aspect, bool held) {
+    println(s: "info refused: " + words);
+    if (!due) { return "the pass was refused: " + words; }
+    string lower = words.toLower();
+    if (!lower.contains(substring: aspect)) { return "its refusal does not name ${aspect}: " + words; }
+    bool packages = words.startsWith(prefix: "the render pass '");
+    if (held && !packages) { return "refused in the implementation's words where the package holds the attachment writable: " + words; }
+    if (!held && packages) { return "refused in the package's words where it holds nothing: " + words; }
+    return "";
+}
+
+// A pipeline drawing the full-screen triangle with no colour target, its depth and stencil as `state` says.
+unsafe fn RenderPipelineDescriptor heldPipeline(ref Device d, DepthStencilState state, CullMode cull) {
+    ShaderModuleDescriptor md = ShaderModuleDescriptor.make(wgsl: lostWgsl());
+    md.label(text: "held attachment");
+    ShaderModule m = d.createShaderModule(descriptor: give md);
+    RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: give m, entryPoint: "vs"));
+    p.depthStencil(state: state);
+    p.primitiveMut().cullMode = cull;
+    return give p;
+}
+
+// A depth-stencil state in `format` writing no depth, whose stencil does `fail`, `depthFail` and `pass` on the faces named
+// and keeps it on the others.
+fn DepthStencilState stencilState(TextureFormat format, StencilOperation fail, StencilOperation depthFail,
+                                  StencilOperation pass, bool front, bool back) {
+    DepthStencilState s = DepthStencilState.make(format: format, depthWriteEnabled: false, depthCompare: CompareFunction::Always);
+    if (front) {
+        s.stencilFront.failOp = fail;
+        s.stencilFront.depthFailOp = depthFail;
+        s.stencilFront.passOp = pass;
+    }
+    if (back) {
+        s.stencilBack.failOp = fail;
+        s.stencilBack.depthFailOp = depthFail;
+        s.stencilBack.passOp = pass;
+    }
+    return s;
+}
+
+// The pipeline made, then a copy of it set, so the copy carries what the pipeline writes.
+unsafe fn HeldCase heldPass(ref Device d, RenderPipelineDescriptor pipeline, TextureFormat format, TextureUsage usage,
+                            bool depthReadOnly, bool stencilReadOnly, bool adopted, string name, bool due, string aspect,
+                            bool held) {
+    RenderPipeline made = d.createRenderPipeline(descriptor: give pipeline);
+    RenderPipeline again = copy made;
+    return heldPassWith(d: d, pipeline: again, format: format, usage: usage, depthReadOnly: depthReadOnly,
+                        stencilReadOnly: stencilReadOnly, adopted: adopted, name: give name, due: due, aspect: give aspect,
+                        held: held);
+}
+
+// A pass over a fresh `format` texture made with `usage`, inside a validation scope: its depth read-only where
+// `depthReadOnly`, its stencil where `stencilReadOnly`, and for a format with both, the other aspect written (loaded and
+// stored); through a copy of its view, or one adopted, as a view made elsewhere is; `pipeline` set and a triangle drawn,
+// the encoder finished.
+unsafe fn HeldCase heldPassWith(ref Device d, const ref RenderPipeline pipeline, TextureFormat format, TextureUsage usage,
+                                bool depthReadOnly, bool stencilReadOnly, bool adopted, string name, bool due,
+                                string aspect, bool held) {
+    Texture t = lostTexture(d: d, format: format, usage: usage);
+    TextureView made = lostView(t: t);
+    if (adopted) { addViewRef(view: made.raw()); }
+    TextureView view = adopted ? TextureView.adopt(raw: made.raw()) : copy made;
+    ErrorScope around = d.pushErrorScope(filter: ErrorFilter::Validation);
+    CommandEncoder encoder = d.createCommandEncoder();
+    DepthStencilAttachment a = DepthStencilAttachment.make(view: give view);
+    bool both = format == TextureFormat::Depth24PlusStencil8;
+    if (depthReadOnly) {
+        a.depth(access: DepthAccess::ReadOnly);
+        if (both) { a.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Load, store: StoreOp::Store)); }
+    }
+    if (stencilReadOnly) {
+        a.stencil(access: StencilAccess::ReadOnly);
+        if (both) { a.depth(access: DepthAccess::ReadWrite(load: DepthLoad::Load, store: StoreOp::Store)); }
+    }
+    RenderPassDescriptor rp = RenderPassDescriptor.make();
+    rp.label(text: "held");
+    rp.depthStencil(attachment: give a);
+    RenderPass pass = give encoder.beginRenderPass(descriptor: give rp);
+    pass.setPipeline(pipeline: pipeline);
+    pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+    encoder = give pass.end();
+    CommandBuffer unsent = give encoder.finish();
+    Result<ScopePop, GpuError> popped = give around.pop();
+    return match (give popped) {
+        case Ok(value: answer): HeldCase.make(name: give name, pop: Optional::Some(value: give answer), failure: "",
+                                              due: due, aspect: give aspect, held: held);
+        case Err(error: e): HeldCase.make(name: give name, pop: Optional::None, failure: "the scope's pop was refused: " + e.message(),
+                                          due: due, aspect: give aspect, held: held);
+    };
 }
 
 unsafe fn Texture lostTexture(ref Device d, TextureFormat format, TextureUsage usage) {
@@ -374,38 +775,27 @@ unsafe fn Texture lostTexture(ref Device d, TextureFormat format, TextureUsage u
 
 unsafe fn TextureView lostView(ref Texture t) { return t.createView(descriptor: TextureViewDescriptor.make()); }
 
-// What the package makes a texture with under the usage asked, read past its `usage()`, which reports the asked one:
-// natively on Direct3D 12 below wgpu-native 30, TextureBinding under a depth or stencil texture made for rendering,
-// which its read-only attachment needs (AGENTS.gpu.md item 13); nothing under a colour target, under a texture asked
-// for TextureBinding already or not made for rendering, on any other backend, or on the web. A copy of the texture
-// reports the asked usage too. "" when each is made as due.
-unsafe fn string addedUnder(ref Device d) {
-    AdapterInfo info = d.adapterInfo();
-    Backend backend = info.backend();
-    bool d3d12 = match (backend) { case D3D12: true; case _: false; };
-    int32 major = wgpuNativeMajor();
-    bool added = d3d12 && major >= 0 && major < 30;
-    string backendName = d3d12 ? "Direct3D 12" : "a backend other than Direct3D 12";
-    string addedWords = added ? "TextureBinding" : "nothing";
-    println(s: "info on ${backendName}, wgpu-native ${major} (-1 on the web): the package adds ${addedWords} under a depth texture made for rendering");
-    string why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment, added: added);
-    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Stencil8, usage: TextureUsage::RenderAttachment, added: added); }
-    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth24PlusStencil8, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc, added: added); }
-    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment | TextureUsage::TextureBinding, added: false); }
-    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::CopySrc, added: false); }
-    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment, added: false); }
+// What the package makes a texture with, read past its `usage()`: the usage asked, nothing added under it, whatever the
+// backend, a depth or stencil texture made for rendering included (AGENTS.gpu.md item 13 holds a read-only attachment
+// writable instead, which costs nothing anywhere else). A copy of the texture reports the asked usage too. "" when each
+// is made as asked.
+unsafe fn string madeAsAsked(ref Device d) {
+    string why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment);
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Stencil8, usage: TextureUsage::RenderAttachment); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth24PlusStencil8, usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::RenderAttachment | TextureUsage::TextureBinding); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::Depth32Float, usage: TextureUsage::CopySrc); }
+    if (why.isEmpty()) { why = madeAs(d: d, format: TextureFormat::RGBA8Unorm, usage: TextureUsage::RenderAttachment); }
     return why;
 }
 
-unsafe fn string madeAs(ref Device d, TextureFormat format, TextureUsage usage, bool added) {
+unsafe fn string madeAs(ref Device d, TextureFormat format, TextureUsage usage) {
     Texture t = lostTexture(d: d, format: format, usage: usage);
-    TextureUsage binding = TextureUsage::TextureBinding;
     uint64 asked = usage.bits();
-    uint64 due = added ? asked | binding.bits() : asked;
     uint64 made = madeUsage(texture: t.raw());
     uint64 reported = t.usage().bits();
     string name = format.name();
-    if (made != due) { return "${name} asked for the usage bits ${asked} was made with ${made}, where ${due} was due"; }
+    if (made != asked) { return "${name} asked for the usage bits ${asked} was made with ${made}"; }
     if (reported != asked) { return "${name} asked for the usage bits ${asked} reports ${reported}"; }
     Texture again = copy t;
     uint64 copied = again.usage().bits();

@@ -244,12 +244,14 @@ Done: `tests/` and the clear example green on each.
 
 wgpu-native's newest release, v29.0.1.1, is on wgpu 29.0.1, and so is its trunk. Its PR #630 moves it to wgpu 30, in
 review on 2026-11-30 behind wgpu-native's v31 release. wgpu 30 carries gfx-rs/wgpu#9346, without which a read-only depth
-attachment on a texture made for rendering alone loses a Direct3D 12 device, so the package adds TextureBinding under
-one there ([AGENTS.gpu.md](AGENTS.gpu.md) item 13). When a release on wgpu 30 or later is out:
+attachment on a texture made for rendering alone loses a Direct3D 12 device, so the package begins one writable there,
+loaded and stored, and refuses a pipeline writing what it holds ([AGENTS.gpu.md](AGENTS.gpu.md) item 13). When a
+release on wgpu 30 or later is out:
 - the pin moves to it (`WGPU_NATIVE_VERSION`, kama's `tools/fetch-webgpu.sh`), with this package's gate and every
   consumer's on it;
-- the facts' `rodepth` holds its second half, a Direct3D 12 device that keeps working, and the package then adds nothing
-  by itself, as its version check says; the seam's check, `Texture`'s added usage and their cases go;
+- the facts' `rodepth` holds its second half, a Direct3D 12 device that keeps working, and the package then holds
+  nothing by itself, as its version check says; the seam's check, the pass's held aspects, the pipeline's and the
+  view's facts read for them and their cases go;
 - the other facts that pin a wgpu-native gap are read again on it.
 
 <a id="publish"></a>
