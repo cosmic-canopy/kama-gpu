@@ -11,5 +11,10 @@
 # (KR-459) among what moved, and kama's check of emscripten's settings carrying it past emsdk 7.0.3: this package's
 # CI moves to 7.0.4 with it. The native legs here on it, as kyoten's rule since that day has a bump run its smoke,
 # and CI the rest.
-KAMA_VERSION=0.9.1103
-KAMA_BUILD=ga664c29b
+# 2026-12-09: 0.9.1103 -> 0.9.1111 (6e2992f4), kyoten's, in kyoten's bump of its sixty-ninth session: a web
+# build's JS and HTML in LF on every host (KR-490, kyoten's KY-79), `kama query --json`'s `imports` map (KR-491),
+# `Quat.fromMat3`, `fromMat4` and `nearestTo` (KR-492), an Arena's rule checked (KR-493) and an `out` argument
+# filling only a hole (KR-495) among what moved; no source here names any of them. CI's emsdk stays 7.0.4. The
+# smoke here on it, as kyoten's rule has a bump run, and CI the rest.
+KAMA_VERSION=0.9.1111
+KAMA_BUILD=g6e2992f4
