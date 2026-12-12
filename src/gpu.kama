@@ -546,6 +546,29 @@ fn string refusalOfFormat(TextureFormat format, FeatureSet given, const ref stri
     };
 }
 
+// Natively, the first feature `wants` names that the adapter does not list, which WebGPU's requestDevice refuses before
+// the device is asked for, leaving the adapter as it was: wgpu-native v29.0.1.1 gives a device asked for a feature it
+// does not list (TextureComponentSwizzle on an Apple GPU, measured 2026-12-12). CoreFeaturesAndLimits is every
+// adapter's, though wgpu-native does not list it. On the web the browser refuses it, in its own words.
+@compileFor(!ARCH_WASM32)
+unsafe fn Optional<Feature> notOffered(UnsafePtr adapter, FeatureSet wants) {
+    if (adapter == null) { return Optional::None; }
+    InlineArray<int32>#(64) names = [0; 64];
+    int32 n = adapterFeatureNames(adapter: adapter, dst: addr(of: names[0]), capacity: FEATURES_MAX);
+    FeatureSet has = featuresFrom(names: names, count: n);
+    DynamicArray<Feature> all = everyFeature();
+    foreach (Feature f in all.iterator()) {
+        if (f != Feature::CoreFeaturesAndLimits && wants.has(feature: f) && !has.has(feature: f)) {
+            return Optional::Some(value: f);
+        }
+    }
+    return Optional::None;
+}
+@compileFor(ARCH_WASM32)
+unsafe fn Optional<Feature> notOffered(UnsafePtr adapter, FeatureSet wants) {
+    return Optional::None;
+}
+
 // The WGPUFeatureNames `count` of which a query copied into `names`, as a set; an implementation's own are left out.
 fn FeatureSet featuresFrom(const ref InlineArray<int32>#(64) names, int32 count) {
     FeatureSet s = FeatureSet.empty();
@@ -1034,6 +1057,7 @@ type resource DeviceRequest {
     UnsafePtr slot;
     UnsafePtr adapter;   // the adapter it was asked of, on which it holds a reference, handed to the device it gives
     int32 workers = 1;   // DeviceOptions.compileWorkers, for the device it gives
+    string refusal = "";   // the package's words for a request refused before WebGPU is asked, with no slot
 
     friend Adapter::requestDevice[start];
 
@@ -1048,15 +1072,28 @@ type resource DeviceRequest {
         foreach (Feature f in all.iterator()) {
             if (options.features.has(feature: f)) { names[cast<isize>(count)] = featureValue(f: f); count = count + 1; }
         }
-        this.slot = requestDeviceOf(instance: instance, adapter: adapter, mark: mark, limits: cast<UnsafePtr>(addr(of: limits)),
-                                    features: addr(of: names[0]), featureCount: count,
-                                    printErrors: options.printErrors ? 1 : 0);
+        Optional<Feature> lacked = notOffered(adapter: adapter, wants: options.features);
+        match (lacked) {
+            case Some(value: f): {
+                this.slot = null;
+                this.refusal = "the adapter does not offer the feature " + featureName(f: f)
+                    + ": WebGPU gives a device only the features its adapter lists";
+            }
+            case None: {
+                this.slot = requestDeviceOf(instance: instance, adapter: adapter, mark: mark,
+                                            limits: cast<UnsafePtr>(addr(of: limits)), features: addr(of: names[0]),
+                                            featureCount: count, printErrors: options.printErrors ? 1 : 0);
+            }
+        };
     }
 
     // Pending until the device has answered; then Ready once, handing the device and its queue over, or Failed with
     // the implementation's words. A poll after Ready is Failed(Taken).
     public unsafe const fn DeviceStatus poll() {
-        if (this.slot == null) { return DeviceStatus::Failed(error: GpuError::Refused(words: "out of memory for the request")); }
+        if (this.slot == null) {
+            string words = this.refusal.isEmpty() ? "out of memory for the request" : copy this.refusal;
+            return DeviceStatus::Failed(error: GpuError::Refused(words: give words));
+        }
         int32 s = deviceRequestPoll(request: this.slot);
         if (s == SEAM_PENDING) { return DeviceStatus::Pending; }
         if (s == SEAM_FAILED) {

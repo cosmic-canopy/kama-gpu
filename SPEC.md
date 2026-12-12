@@ -5,16 +5,17 @@ tested. What comes next is [ROADMAP.md](ROADMAP.md), why the package departs fro
 [AGENTS.gpu.md](AGENTS.gpu.md), which of webgpu.h's functions it calls is [COVERAGE.md](COVERAGE.md), and its history
 is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (2026-11-13, kama 0.9.943): the render pipeline set, offscreen and on a surface on an
-`@kama/window` window, natively on Windows over Vulkan, on wgpu-native v29.0.1.1, and on the web (emdawnwebgpu, Dawn
-v20260423.175430) in headless Edge 157, Chrome for Testing 157 and Firefox 160 on a canvas. It calls 95 of webgpu.h's
-206 functions. Not published.
+**Where it stands** (0.1.0, kama 0.9.1126): the render pipeline set, and compute pipelines and passes, offscreen and
+on a surface on an `@kama/window` window. Natively on wgpu-native v29.0.1.1: on Windows, over Vulkan or Direct3D 12,
+with a surface; on Linux and macOS offscreen, a surface refused there in its words until GPU-11. On the web through
+emscripten's emdawnwebgpu, in headless Edge, Chrome for Testing and Firefox on a canvas. It calls 106 of webgpu.h's
+207 functions.
 
 ## Using it
 
-A program sets `"webgpu": true` in its own `kama.json` (kama reads that key from the root manifest only) and, until
-`@kama/window` is published, names `@kama/window` beside `@kama/gpu`, since kama allows a path dependency only at the
-top level. Natively kama finds wgpu-native's SDK at `$KAMA_WGPU_DIR`. Everything is `import { gpu::… }`.
+A program sets `"webgpu": true` in its own `kama.json` (kama reads that key from the root manifest only), names
+`@kama/gpu` by its version, and `@kama/window` beside it when it opens a window itself. Natively kama finds
+wgpu-native's SDK at `$KAMA_WGPU_DIR` (the README's § Using it says which). Everything is `import { gpu::… }`.
 
 `examples/triangle` is the whole path in one program, natively and in a browser: a window, its surface, an adapter
 and a device answered a tick at a time as a `std::app` `App`, a pipeline made from a WGSL module through a layout
@@ -100,6 +101,11 @@ frame, and nothing released by hand. `examples/clear` is the smallest program th
   that settles after another consumed the adapter fails the same way, and only a granted request consumes. A program
   that wants two devices requests two adapters. wgpu-native would grant a second device; the package keeps WebGPU's
   rule so a program written natively does not break in a browser.
+- **A device asked for a feature its adapter does not list is refused, on every leg,** as WebGPU's `requestDevice`
+  refuses it, and the adapter is left as it was. Natively the package refuses it before asking wgpu-native, in its words
+  (`the adapter does not offer the feature …`), since wgpu-native v29.0.1.1 gives a device asked for one it does not
+  list (`TextureComponentSwizzle` on an Apple GPU, measured 2026-12-12); in a browser the browser refuses it, in its
+  words. `CoreFeaturesAndLimits`, which WebGPU gives every adapter and wgpu-native does not list, is passed to it.
 - **`adapter.requestDevice(options:) -> DeviceRequest`,** polled to `DeviceStatus`: `Pending`,
   `Ready(device, queue)` or `Failed(error)`. `DeviceOptions.defaults()` asks for WebGPU's default limits and no
   feature, never the adapter's, so a program does not depend on its machine by accident. A program raises a limit or

@@ -253,15 +253,3 @@ release on wgpu 30 or later is out:
   nothing by itself, as its version check says; the seam's check, the pass's held aspects, the pipeline's and the
   view's facts read for them and their cases go;
 - the other facts that pin a wgpu-native gap are read again on it.
-
-<a id="publish"></a>
-## GPU-12: the first publish
-
-kama's floor for a first publish is `tests/` green on every target the package claims, and `AGENTS.package.md` has
-the rest. Before it:
-- the web a claimed target that passes: built on 2026-11-11 ([AGENTS.gpu.md](AGENTS.gpu.md) item 10), in Chrome and
-  Edge, and in Firefox (`tests/` only, reporting its missing adapter, item 11) under `kama run`; Firefox's whole leg
-  once kama's runner gives headless Firefox WebGPU (kyoten's KY-54);
-- `@kama/window` published first, so this depends on its version and a consumer stops naming it beside `@kama/gpu`.
-
-The README's status and the manifest's description are rewritten for the registry, which cannot be changed after.

@@ -5,6 +5,19 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-12
+
+The first version, which needs kama 0.9.1126 or later and `@kama/window` 0.1.0. What it is is [SPEC.md](SPEC.md); each
+entry below is a piece as it landed, newest first, with its date and the kama it was built on, and names of its day.
+
+- **Fixed: natively a device asked for a feature its adapter does not list was given** (2026-12-12, kama 0.9.1126).
+  WebGPU refuses such a request, and a browser does; wgpu-native v29.0.1.1 gives the device, as it does on an Apple GPU
+  asked for `TextureComponentSwizzle`. The package now refuses it natively before asking, in its words, the adapter left
+  as it was. A program needs no change. Found by `tests/`' own case on an Apple GPU, which offers every feature the case
+  tries before that one, so the case reached it there.
+- **`@kama/window` from the registry** (2026-12-12, kama 0.9.1126): the package names `@kama/window` `^0.1.0`, its first
+  published version, where it named a checkout beside it by path, so a program names `@kama/gpu` by its version alone,
+  and `@kama/window` beside it only when it opens a window itself.
 - **New: `device.createComputePipelineAsync(descriptor:)`** (2026-12-02, kama 0.9.1033; AGENTS.gpu.md item 19, decision
   2, GPU-5's third part), polled to a `ComputePipelineStatus`, compiled natively on the package's own isolates as a
   render pipeline is. **Changed:** `PipelineRequest` and `PipelineStatus` are `RenderPipelineRequest` and
