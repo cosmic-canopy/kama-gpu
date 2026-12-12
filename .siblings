@@ -1,5 +1,0 @@
-# The repositories @kama/gpu builds beside, at the commits CI checks out (kyoten's web-and-native.md § Decided,
-# 2026-12-08): `<path> <repository> <commit>`, the path from the package's root. tools/siblings.sh reads it: CI clones
-# each with `checkout`, the gate warns with `check` when a checkout differs, and `record` writes the commits checked
-# out once each is pushed. Moving one is a commit of the package's, as a bump of .kama-version is.
-../kama-window cosmic-canopy/kama-window fb7278d7cc5aadb3c84821cbdb4d0b8b0e3c7df2

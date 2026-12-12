@@ -2044,14 +2044,20 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     tools/check-bindings.sh --write                 # after a header moves, the generator changes, or a call is added
     tools/check-roadmap.sh                          # ROADMAP.md stays the order, its detail stays scheduled
 
+**`@kama/window` comes from the registry** (since its 0.1.0, 2026-12-12), named by its version in every manifest here,
+as a consumer names it, and pinned by each `kama.lock`. To build against a change in a `@kama/window` checkout, put a
+`kama.local.json` beside each manifest that needs it, which never ships and is not locked,
+`{ "overrides": { "@kama/window": { "path": "<the checkout>" } } }`, and run `kama pkg install` on that manifest; a
+version of this package that needs the change is published after the window version that has it.
+
 On Windows, drive kama from msys2 UCRT64 (kama's `docs/platforms/windows.md`). Where `kama` is not on the `PATH`, use
 `../kama/out/UCRT64-x86_64/kama.exe`.
 
 **CI runs the gate** (`.github/workflows/ci.yml`) on GitHub's hosted runners, Linux, Windows and macOS, on `main`'s
 newest commit, a newer push cancelling the run before it, and a change to docs alone, but the roadmap and `COVERAGE.md`,
-running nothing. It builds the kama `.kama-version` pins, and no other, cached by its commit; checks out `@kama/window`
-at the commit `.siblings` records (`tools/siblings.sh`, kyoten's: moving it is a commit of this package's); fetches
-wgpu-native by kama's own `tools/fetch-webgpu.sh` at the pin, DXC on Windows by `tools/fetch-dxc.sh`, and emscripten's
+running nothing. It builds the kama `.kama-version` pins, and no other, cached by its commit; installs `@kama/window`
+from the registry at the version `kama.lock` records, as a consumer does (`.siblings` and `tools/siblings.sh` checked out
+a commit of it until it was published, 2026-12-12); fetches wgpu-native by kama's own `tools/fetch-webgpu.sh` at the pin, DXC on Windows by `tools/fetch-dxc.sh`, and emscripten's
 emdawnwebgpu port before the bindings are checked; and draws natively on a software adapter, as wgpu's own CI does:
 Mesa's lavapipe on Linux, WARP on Windows, Metal on macOS's runners. The browser legs run on macOS's runner alone, as
 kyoten's do (its web-and-native.md § Decided, 2026-12-08, question 14): `KAMA_BROWSER_LEGS`, read by `tools/browsers.mjs`,

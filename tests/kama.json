@@ -2,7 +2,7 @@
   "name": "gputests",
   "version": "0.1.0",
   "kind": "executable",
-  "kama": ">=0.9.1111",
+  "kama": ">=0.9.1126",
   "description": "@kama/gpu's tests: an offscreen clear read back, every handle released by its destructor",
   "entry": "src/main.kama",
   "webgpu": true,
@@ -14,6 +14,6 @@
   },
   "dependencies": {
     "@kama/gpu": { "path": ".." },
-    "@kama/window": { "path": "../../kama-window" }
+    "@kama/window": { "version": "^0.1.0" }
   }
 }

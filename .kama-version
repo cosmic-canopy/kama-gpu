@@ -16,5 +16,11 @@
 # `Quat.fromMat3`, `fromMat4` and `nearestTo` (KR-492), an Arena's rule checked (KR-493) and an `out` argument
 # filling only a hole (KR-495) among what moved; no source here names any of them. CI's emsdk stays 7.0.4. The
 # smoke here on it, as kyoten's rule has a bump run, and CI the rest.
-KAMA_VERSION=0.9.1111
-KAMA_BUILD=g6e2992f4
+# 2026-12-12: 0.9.1111 -> 0.9.1126 (be2d5e8c), the release @kama/window 0.1.0 needs, for the first publish (GPU-12):
+# @kama/window is named by its version, which the registry's 0.1.0 needs 0.9.1126 for. What moved since 0.9.1111,
+# std::math's names by element (0.9.1112), WideU64 (0.9.1113), a float cast to an integer that fits (0.9.1120),
+# `Castable<T>` (0.9.1121) and kama run's input fixes (KR-508 to KR-511), changes no source here: none names a
+# renamed type, and no cast goes through a type parameter. CI's emsdk stays 7.0.4. The gate here on its release
+# binary, on the Mac, every leg, and CI the rest.
+KAMA_VERSION=0.9.1126
+KAMA_BUILD=gbe2d5e8c

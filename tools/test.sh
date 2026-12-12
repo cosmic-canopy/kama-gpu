@@ -315,67 +315,6 @@ gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback
 step "the roadmap"
 must "tools/check-roadmap.sh" tools/check-roadmap.sh
 
-# The repositories the package builds beside, at the commits .siblings records (kyoten's web-and-native.md § Decided,
-# 2026-12-08): CI checks each out where the gate finds it, and here the gate warns when one is not the commit recorded.
-# tools/siblings.sh held first to crafted repositories, then this machine's warned of.
-step "the repositories beside the package (tools/siblings.sh, crafted, then .siblings)"
-SIB="$ROOT/tests/out/siblings"   # absolute, since a remote named by a relative path is read from inside the repository
-rm -rf "$SIB"
-mkdir -p "$SIB/remote" "$SIB/root"
-git init -q --bare "$SIB/remote/pkg.git"
-git init -q "$SIB/pkg"
-sibCommit() { git -C "$SIB/pkg" -c user.name=gate -c user.email=gate@example.invalid commit -q --allow-empty -m "$1"; }
-sibCommit one
-git -C "$SIB/pkg" remote add origin "$SIB/remote/pkg.git"
-git -C "$SIB/pkg" push -q origin HEAD:refs/heads/main 2>/dev/null
-git -C "$SIB/pkg" fetch -q origin
-pushed="$(git -C "$SIB/pkg" rev-parse HEAD)"
-sibCommit two
-local_="$(git -C "$SIB/pkg" rev-parse HEAD)"
-short() { printf '%s' "${1:0:12}"; }
-sibRecord() { printf '# the repositories beside a crafted root\n%s\n' "$1" > "$SIB/root/.siblings"; }
-sibRun() { SIBLINGS_ROOT="$SIB/root" "$ROOT/tools/siblings.sh" "$@" 2>&1; echo "exit $?"; }
-sibCase() {
-    local name="$1" want="$2" got="$3"
-    got="${got//$SIB\//<sib>/}"
-    if [ "$got" = "$want" ]; then echo "ok   siblings: $name"
-    else echo "FAIL siblings: $name: said '$got', where '$want'"; failed=1; fi
-}
-sibRecord "../pkg pkg $pushed"
-sibCase "check: a checkout at another commit than the record warns, naming both" \
-    "warning: ../pkg is at $(short "$local_"), where .siblings records $(short "$pushed"): CI builds the commit recorded"$'\nexit 0' \
-    "$(sibRun check)"
-git -C "$SIB/pkg" checkout -q --detach "$pushed"
-sibCase "check: a clean checkout at the commit recorded says nothing" "exit 0" "$(sibRun check)"
-touch "$SIB/pkg/loose"
-sibCase "check: a checkout holding changes not committed warns" \
-    "warning: ../pkg holds changes not committed, which CI builds without"$'\nexit 0' "$(sibRun check)"
-sibCase "record: a checkout holding changes is refused, and the record is left as it was" \
-    "siblings: ../pkg holds changes not committed: commit and push them first"$'\nexit 1\n'"../pkg pkg $pushed" \
-    "$(sibRun record; grep -v '^#' "$SIB/root/.siblings")"
-rm "$SIB/pkg/loose"
-sibRecord "../absent pkg $pushed"
-sibCase "check: a repository not checked out here is named" \
-    "note: ../absent is not checked out here"$'\nexit 0' "$(sibRun check)"
-git -C "$SIB/pkg" checkout -q --detach "$local_"
-sibRecord "../pkg pkg $pushed"
-sibCase "record: a commit no remote branch holds is refused, since CI could not fetch it" \
-    "siblings: ../pkg is at $(short "$local_"), which no remote branch holds: push it first"$'\nexit 1' "$(sibRun record)"
-git -C "$SIB/pkg" push -q origin HEAD:refs/heads/main 2>/dev/null
-git -C "$SIB/pkg" fetch -q origin
-sibCase "record: a clean, pushed checkout's commit is written, the comments kept" \
-    "siblings: ../pkg pkg $(short "$local_")"$'\nexit 0\n'"# the repositories beside a crafted root"$'\n'"../pkg pkg $local_" \
-    "$(sibRun record; cat "$SIB/root/.siblings")"
-sibCase "record: a commit already recorded says nothing" "exit 0" "$(sibRun record)"
-sibRecord "../fresh pkg $pushed"
-sibCase "checkout: each repository is cloned at its commit where it belongs" \
-    "siblings: ../fresh at $(short "$pushed"), from <sib>/remote/pkg.git"$'\nexit 0\n'"$pushed" \
-    "$(SIBLINGS_BASE="$SIB/remote" sibRun checkout; git -C "$SIB/fresh" rev-parse HEAD 2>&1)"
-sibCase "checkout: a path already there is refused, left as it was" \
-    "siblings: ../fresh is already there: checkout makes each where nothing is"$'\nexit 1' \
-    "$(SIBLINGS_BASE="$SIB/remote" sibRun checkout)"
-"$ROOT/tools/siblings.sh" check
-
 step "the dependencies"
 # A fresh clone has neither its output folder nor any manifest's dependencies installed, and the bindings check asks
 # kama where the package's functions are called, which needs the package's own.

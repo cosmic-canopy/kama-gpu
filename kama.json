@@ -6,10 +6,11 @@
   "repository": "https://github.com/cosmic-canopy/kama-gpu",
   "keywords": ["webgpu", "gpu", "wgpu", "graphics"],
   "kind": "library",
-  "kama": ">=0.9.1111",
+  "kama": ">=0.9.1126",
   "publish": {
     "exclude": [
-      ".claude/", "AGENTS.md", "AGENTS.package.md", "AGENTS.gpu.md", "CLAUDE.md", "KAMA_GAPS.md", "tools/", "third_party/"
+      ".claude/", ".github/", ".kama-version", "AGENTS.md", "AGENTS.package.md", "AGENTS.gpu.md", "CLAUDE.md", "KAMA_GAPS.md",
+      "tools/", "third_party/"
     ]
   },
   "modules": {
@@ -20,6 +21,6 @@
   "csources": ["csrc/gpuseam.c"],
   "jsLibraries": ["js/gpuseam.js"],
   "dependencies": {
-    "@kama/window": { "path": "../kama-window" }
+    "@kama/window": { "version": "^0.1.0" }
   }
 }

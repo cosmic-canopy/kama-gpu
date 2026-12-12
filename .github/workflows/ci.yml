@@ -17,10 +17,10 @@ name: ci
 on:
   push:
     branches: [main]
-    paths: ['**', '.github/**', '.kama-version', '.siblings', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
+    paths: ['**', '.github/**', '.kama-version', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
   pull_request:
     branches: [main]
-    paths: ['**', '.github/**', '.kama-version', '.siblings', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
+    paths: ['**', '.github/**', '.kama-version', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md', 'COVERAGE.md']
   workflow_dispatch:
 
 concurrency:
@@ -78,9 +78,9 @@ jobs:
           path-type: inherit
           install: >-
             make bison flex diffutils git unzip curl mingw-w64-ucrt-x86_64-curl
-            mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-clang
 
-      # GLFW for the native window, Xvfb for a display, Mesa's lavapipe for a Vulkan adapter on a runner with no GPU, and,
+      # X11's development headers for the GLFW @kama/window builds itself (its 0.1.0, X11 on Linux), Xvfb for a display, Mesa's lavapipe for a Vulkan adapter on a runner with no GPU, and,
       # where the browser legs run, unprivileged user namespaces for an unzipped Chrome for Testing's sandbox, which
       # Ubuntu's AppArmor refuses. apt only for what the image lacks, as kama's CI does (Ubuntu's archive once failed from
       # the runners for hours).
@@ -88,19 +88,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           miss=
-          for p in flex bison make clang unzip xz-utils libglfw3-dev xvfb mesa-vulkan-drivers libvulkan1; do dpkg -s "$p" >/dev/null 2>&1 || miss="$miss $p"; done
+          for p in flex bison make clang unzip xz-utils libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev xvfb mesa-vulkan-drivers libvulkan1; do dpkg -s "$p" >/dev/null 2>&1 || miss="$miss $p"; done
           [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y $miss; }
           if [ "$KAMA_BROWSER_LEGS" != 0 ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
 
-      # Homebrew's GLFW, which Apple's clang finds only through CPATH and LIBRARY_PATH, and its bison and flex, which
-      # kama's build alone wants: none on a cache hit.
+      # Homebrew's bison and flex, which kama's build alone wants: none on a cache hit. No GLFW: @kama/window builds its
+      # own.
       - name: Tools (macOS)
         if: runner.os == 'macOS'
         run: |
           brew untap aws/tap 2>/dev/null || true
-          brew install glfw
-          echo "CPATH=/opt/homebrew/include" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=/opt/homebrew/lib" >> "$GITHUB_ENV"
           if [ "${{ steps.cache.outputs.cache-hit }}" != true ]; then
             brew install bison flex
             echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
@@ -137,12 +134,6 @@ jobs:
           echo "$got"
           [ "$got" = "$want" ] || { echo "::error title=kama (${{ matrix.name }})::the pin runs '$got', not '$want'"; exit 1; }
           echo "KAMA=$kama" >> "$GITHUB_ENV"
-
-      # The repositories the package builds beside, at the commits .siblings records.
-      - name: The repositories beside the package, at the commits .siblings records
-        run: |
-          exec > >(tee -a ../setup.log) 2>&1
-          tools/siblings.sh checkout
 
       # wgpu-native where the gate looks for it, by kama's own fetch-webgpu.sh at the pin, and on Windows DXC beside it
       # (kyoten's rendering.md § Decided, 2026-11-18), by @kama/gpu's fetch-dxc.sh, as on a machine.
