@@ -10,7 +10,7 @@
   "publish": {
     "exclude": [
       ".claude/", ".github/", ".kama-version", "AGENTS.md", "AGENTS.package.md", "AGENTS.gpu.md", "CLAUDE.md", "KAMA_GAPS.md",
-      "tools/", "third_party/"
+      "tools/"
     ]
   },
   "modules": {
