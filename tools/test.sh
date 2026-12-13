@@ -148,6 +148,8 @@ if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm
 # is refused, in its own words, until GPU-11: held there, so GPU-11 turns the hold red and the example runs.
 onWin32=0
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) onWin32=1 ;; esac
+onDarwin=0
+[ "$(uname -s)" != Darwin ] || onDarwin=1
 surfaceRefused() {
     local log="$1" example="$2"
     if hasLine "$log" "$example: no surface for this window on this system"; then
@@ -162,15 +164,16 @@ surfaceRefused() {
 # maxImmediateSize is held to 0 (--no-immediates); its WGSL compiler is naga, which gives no warnings
 # (--no-shader-warnings); a buffer of 2^53 - 256 bytes is an OutOfMemory error there (--huge-buffer-out-of-memory); its
 # render pass errors never name the pass (--unnamed-pass-errors); and it takes a depth slice of 2^32 - 2 on a 2D view
-# (--unchecked-depth-slice). Its fallback adapter is WARP, Direct3D 12's, so off Windows it offers none
-# (--no-fallback-adapter), as natively on macOS. The pinned Chrome for Testing runs every case; Edge and an installed
+# (--unchecked-depth-slice). Its fallback adapter is WARP, Direct3D 12's, on Windows and Mesa's lavapipe, Vulkan's,
+# on Linux (kyoten's rendering.md § Decided, 2026-12-13, the Linux box), so on macOS alone it offers none
+# (--no-fallback-adapter), as natively there. The pinned Chrome for Testing runs every case; Edge and an installed
 # Chrome run on their own GPU and offer no fallback adapter.
 legDifferences() {
     case "$1" in
         firefox)
             printf '%s\n' --no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors \
                 --unchecked-depth-slice
-            [ "$onWin32" = 1 ] || echo --no-fallback-adapter ;;
+            if [ "$onDarwin" = 1 ]; then echo --no-fallback-adapter; fi ;;
         chrome-for-testing) ;;
         *) echo --no-fallback-adapter ;;
     esac
@@ -302,15 +305,19 @@ gateCase "a line holding the one wanted and more is not it" \
 gateCase "a line the log does not hold is not found" \
     "FAIL crafted: its program never said \"build: debug\", so the leg ran another build"$'\n'"failed=1" \
     "$(failed=0; builtAs tests/out/crafted-cr.log debug crafted; echo "failed=$failed")"
-# What each browser's leg differs in (legDifferences, above): Firefox's fallback adapter is WARP, Direct3D 12's, so off
-# Windows it offers none, as Metal offers none natively (measured on macOS's runner: requestAdapter answers null).
+# What each browser's leg differs in (legDifferences, above): Firefox's fallback adapter is WARP, Direct3D 12's, on
+# Windows and Mesa's lavapipe on Linux (measured on kyoten's Linux box: with NVIDIA's Vulkan driver alone it offers no
+# fallback adapter, and with lavapipe's alone it offers lavapipe), and on macOS it offers none, as Metal offers none
+# natively (measured on macOS's runner: requestAdapter answers null).
 firefoxSays="--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice"
 gateCase "on Windows, Firefox's leg runs the fallback cases, on WARP" "$firefoxSays" \
-    "$(onWin32=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
-gateCase "off Windows, Firefox's leg offers no fallback adapter" "$firefoxSays --no-fallback-adapter" \
-    "$(onWin32=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
-gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onWin32=0; legDifferences chrome-for-testing)"
-gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onWin32=1; legDifferences edge)"
+    "$(onWin32=1; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "on Linux, Firefox's leg runs the fallback cases, on lavapipe" "$firefoxSays" \
+    "$(onWin32=0; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "on macOS, Firefox's leg offers no fallback adapter" "$firefoxSays --no-fallback-adapter" \
+    "$(onWin32=0; onDarwin=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onWin32=0; onDarwin=0; legDifferences chrome-for-testing)"
+gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onWin32=1; onDarwin=0; legDifferences edge)"
 
 step "the roadmap"
 must "tools/check-roadmap.sh" tools/check-roadmap.sh
