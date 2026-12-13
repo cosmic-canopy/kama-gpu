@@ -478,6 +478,25 @@ if command -v node >/dev/null 2>&1; then
             "$(unset KAMA_BROWSERS; tools/fetch-browsers.sh --dir 2>&1 | cut -c1)"
     fi
     fetchCases tools/fetch-browsers.sh
+    # What each browser is started with (tools/browsers.mjs' kamaRunFlags, on each platform node names). On Linux,
+    # Firefox ships its WebGPU off, so it is turned on by pref; and Chrome for Testing's compositor runs on Vulkan,
+    # without which its canvas gets no WebGPU (kyoten's rendering.md § Decided, 2026-12-13, the Linux box).
+    ffPath=tests/out/browsers-fake/firefox-160.0/core/firefox.exe
+    cftPath=tests/out/browsers-fake/chrome-157.0.8103.50/chrome-win64/chrome.exe
+    flagsOn() {
+        node --input-type=module -e "import { kamaRunFlags } from './tools/browsers.mjs';
+            console.log(kamaRunFlags(process.argv[1], process.argv[2]).join(' '));" "$2" "$1" | tr -d '\r'
+    }
+    cftFlags="--scale 1.5 --chromium-arg --enable-unsafe-webgpu --chromium-arg --enable-unsafe-swiftshader --chromium-arg --disable-features=NetworkServiceSandbox"
+    gateCase "on Linux, Firefox turns its WebGPU on" "--firefox-pref dom.webgpu.enabled=true" "$(flagsOn linux "$ffPath")"
+    gateCase "on Windows, Firefox takes no flag" "" "$(flagsOn win32 "$ffPath")"
+    gateCase "on macOS, Firefox takes no flag" "" "$(flagsOn darwin "$ffPath")"
+    gateCase "on Linux, the pinned Chrome for Testing composites on Vulkan, so its canvas gets WebGPU" \
+        "$cftFlags --chromium-arg --enable-features=Vulkan --chromium-arg --use-angle=vulkan" "$(flagsOn linux "$cftPath")"
+    gateCase "on Windows, the pinned Chrome for Testing takes no Vulkan flag" "$cftFlags" "$(flagsOn win32 "$cftPath")"
+    gateCase "on macOS, the pinned Chrome for Testing takes no Vulkan flag" "$cftFlags" "$(flagsOn darwin "$cftPath")"
+    gateCase "Edge takes no flag, as a player's runs" "" \
+        "$(flagsOn win32 "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")"
 else
     echo "skip no node on PATH"
 fi

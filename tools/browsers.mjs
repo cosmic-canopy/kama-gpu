@@ -125,12 +125,22 @@ export function runBrowsers() {
 //   --disable-features=NetworkServiceSandbox: an unzipped Chrome for Testing never loads a page without it, since its
 //     sandboxed network service crashes (kyoten's KY-53, ~/browsers/README.md);
 //   --scale 1.5: a device scale that is not 1, so pixel sizes are not CSS sizes, as the retired driver ran it.
-export function kamaRunFlags(browser) {
-    if (kind(browser) !== 'chrome-for-testing') return [];
+// On Linux two more, each measured on kyoten's Linux box (kyoten's rendering.md § Decided, 2026-12-13):
+//   dom.webgpu.enabled, for Firefox: Firefox 160 ships its WebGPU off on Linux, where a page gets no navigator.gpu, so the
+//     leg turns it on, ahead of what a player's Firefox has there, and draws on the machine's GPU;
+//   --enable-features=Vulkan --use-angle=vulkan, for Chrome for Testing, Chrome's own recipe for WebGPU headless on
+//     Linux: its compositor otherwise runs on GL, which has no shared image for a WebGPU canvas, so every page that
+//     draws loses its device ("Could not find SharedImageBackingFactory … WebgpuSwapChainTexture").
+// `platform` is node's name for a system, this one's unless a crafted case names another.
+export function kamaRunFlags(browser, platform = process.platform) {
+    const k = kind(browser);
+    if (k === 'firefox') return platform === 'linux' ? ['--firefox-pref', 'dom.webgpu.enabled=true'] : [];
+    if (k !== 'chrome-for-testing') return [];
     return ['--scale', '1.5',
             '--chromium-arg', '--enable-unsafe-webgpu',
             '--chromium-arg', '--enable-unsafe-swiftshader',
-            '--chromium-arg', '--disable-features=NetworkServiceSandbox'];
+            '--chromium-arg', '--disable-features=NetworkServiceSandbox',
+            ...(platform === 'linux' ? ['--chromium-arg', '--enable-features=Vulkan', '--chromium-arg', '--use-angle=vulkan'] : [])];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
