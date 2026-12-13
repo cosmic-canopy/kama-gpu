@@ -36,9 +36,10 @@ comptime uint32 ROW = 256;    // a copied row's bytes: WebGPU's alignment
 // `vs0` covers the target with one counter-clockwise triangle at a depth of 0.25, its position invariant so two
 // pipelines place it at the same depth (a depth prepass's equal test); `vsSlope` is that triangle with its depth rising
 // from 0 at the target's left edge to 0.5 at its right, a slope of 0.125 a texel that a depth bias scales. `fs` writes
-// (1, 0.5, 0.25, 1), and `fs1` white to location 1 alone. For the pass's commands: `vsBuf` reads a vertex buffer's
-// position, `vsInst` adds an instance's shift to it, `fsu0` and `fsu1` write group 0's and group 1's uniform, and
-// `fsWhite` writes white.
+// (1, 128/255, 0.25, 1), its green 128/255 rather than 0.5, which 8 bits hold only as a tie that a GPU may write as 127
+// or 128, and `fs1` white to location 1 alone. For the pass's commands: `vsBuf` reads a vertex buffer's position,
+// `vsInst` adds an instance's shift to it, `fsu0` and `fsu1` write group 0's and group 1's uniform, and `fsWhite`
+// writes white.
 fn string passWgsl() {
     return "struct VOut { @invariant @builtin(position) pos: vec4f };\n"
         + "@vertex fn vs0(@builtin(vertex_index) i: u32) -> VOut {\n"
@@ -47,7 +48,7 @@ fn string passWgsl() {
         + "@vertex fn vsSlope(@builtin(vertex_index) i: u32) -> VOut {\n"
         + "  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
         + "  var o: VOut; o.pos = vec4f(p[i], 0.25 + 0.25 * p[i].x, 1.0); return o; }\n"
-        + "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.25, 1.0); }\n"
+        + "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 128.0 / 255.0, 0.25, 1.0); }\n"
         + "@fragment fn fs1() -> @location(1) vec4f { return vec4f(1.0, 1.0, 1.0, 1.0); }\n"
         + "@vertex fn vsBuf(@location(0) p: vec2f) -> VOut { var o: VOut; o.pos = vec4f(p, 0.25, 1.0); return o; }\n"
         + "@vertex fn vsInst(@location(0) p: vec2f, @location(1) shift: vec2f) -> VOut {\n"

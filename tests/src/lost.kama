@@ -42,12 +42,13 @@ comptime int64 ASYNC_WAIT_MS = 20000;   // the longest an asynchronous pipeline 
 comptime uint32 SIDE = 4;      // a target is SIDE by SIDE texels
 comptime uint32 ROW = 256;     // a copied row's bytes: WebGPU's alignment
 
-// A triangle over the whole target at a depth of 0.25, in (1, 0.5, 0.25, 1).
+// A triangle over the whole target at a depth of 0.25, in (1, 128/255, 0.25, 1): its green 128/255 rather than 0.5,
+// which 8 bits hold only as a tie that a GPU may write as 127 or 128.
 fn string lostWgsl() {
     return "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n"
         + "  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
         + "  return vec4f(p[i], 0.25, 1.0); }\n"
-        + "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.25, 1.0); }\n";
+        + "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 128.0 / 255.0, 0.25, 1.0); }\n";
 }
 
 fn string lossSaid(const ref Optional<DeviceLoss> loss) {
