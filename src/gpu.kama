@@ -2585,8 +2585,9 @@ type resource ShaderModule implements Copyable<This>(bare: give) {
     // The module's compilation messages (WebGPU's `getCompilationInfo`), polled: on the web the browser's, asked once
     // as the module was made and answered a tick or so later; natively the error wgpu-native reported as the module was
     // made, at once, since wgpu-native ends the process on `GetCompilationInfo` (tests/facts). Each is placed in UTF-8
-    // bytes of the WGSL.
-    public unsafe const fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
+    // bytes of the WGSL. Not a `const fn` since kama 0.9.1156 (KR-531): the request keeps a handle to the module's text,
+    // and a handle copied out of a `const` place cannot be kept, until kama's KR-532 gives one that stays read-only.
+    public unsafe fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
 
     unsafe ~ShaderModule() { if (this.handle != null) { shaderModuleRelease(shaderModule: this.handle); } }
 }

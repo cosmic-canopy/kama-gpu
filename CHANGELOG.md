@@ -5,6 +5,12 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Changed: `module.compilationInfo()` is no longer a `const fn`** (2026-12-14, kama 0.9.1126 and 0.9.1165), so the
+  package compiles on kama 0.9.1156 and later. Their KR-531 makes `const` deep through a copied `Shared`: the request
+  keeps a handle to the module's text, and a handle read through a `const` place cannot be kept. A program that asks it
+  of a `const` module copies the module first, since a copy is an `AddRef`. A stopgap until kama's KR-532 gives a
+  read-only handle that can be kept, when it becomes a `const fn` again.
+
 ## [0.1.0] — 2026-12-12
 
 The first version, which needs kama 0.9.1126 or later and `@kama/window` 0.1.0. What it is is [SPEC.md](SPEC.md); each
