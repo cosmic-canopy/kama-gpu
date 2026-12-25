@@ -3,7 +3,10 @@
 All notable changes to `@kama/gpu`. The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.1] — 2026-12-25
+
+A compatibility release. 0.1.0 does not compile on kama 0.9.1156 and later, so on no kama release since 0.9.1232;
+0.1.1 compiles on 0.9.1126, still its floor, and on 0.9.1331. It needs `@kama/window` 0.1.0, as 0.1.0 did.
 
 - **Changed: `module.compilationInfo()` is no longer a `const fn`** (2026-12-14, kama 0.9.1126 and 0.9.1165), so the
   package compiles on kama 0.9.1156 and later. Their KR-531 makes `const` deep through a copied `Shared`: the request

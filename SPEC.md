@@ -5,7 +5,7 @@ tested. What comes next is [ROADMAP.md](ROADMAP.md), why the package departs fro
 [AGENTS.gpu.md](AGENTS.gpu.md), which of webgpu.h's functions it calls is [COVERAGE.md](COVERAGE.md), and its history
 is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (0.1.0, kama 0.9.1126): the render pipeline set, and compute pipelines and passes, offscreen and
+**Where it stands** (0.1.1, kama 0.9.1126): the render pipeline set, and compute pipelines and passes, offscreen and
 on a surface on an `@kama/window` window. Natively on wgpu-native v29.0.1.1: on Windows, over Vulkan or Direct3D 12,
 with a surface; on Linux and macOS offscreen, a surface refused there in its words until GPU-11. On the web through
 emscripten's emdawnwebgpu, in headless Edge, Chrome for Testing and Firefox on a canvas. It calls 106 of webgpu.h's
