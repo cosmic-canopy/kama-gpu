@@ -233,9 +233,31 @@ heldFlat() {
         failed=1
     fi
 }
-# A browser run, bounded where `timeout` exists: `kama run` has no time limit, and a browser that never asks for the page
-# waits for ever (kyoten's KY-53).
-bounded() { if command -v timeout >/dev/null 2>&1; then timeout 300 "$@"; else "$@"; fi; }
+# A run, bounded, `boundedFor <seconds> <command>...`: `kama run` ends one whose browser never asks for the page (kyoten's
+# KY-53, kama 0.9.938), and has no limit on a program that never ends. `timeout` where there is one. macOS has none, so
+# there perl, which macOS has, does as it does: the run in a process group of its own, all of it stopped at the bound,
+# whatever of it is still there 10 s later killed, since a browser left holding the log's pipe holds the gate as well, and
+# status 124. As @kama/graphics' tools/legs.sh.
+boundedFor() {
+    local secs="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+    else perl -e '
+        my $secs = shift; my $late = 0;
+        my $pid = fork; defined $pid or die "bounded: no fork: $!\n";
+        if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "bounded: $ARGV[0]: $!\n"; exit 127 } }
+        setpgrp($pid, $pid);
+        $SIG{ALRM} = sub { if ($late++) { kill "KILL", -$pid } else { kill "TERM", -$pid; alarm 10 } };
+        $SIG{$_} = sub { kill "TERM", -$pid; exit 130 } for qw(INT TERM HUP);
+        alarm $secs;
+        1 while waitpid($pid, 0) != $pid;
+        my $status = $?;
+        if ($late) { for (1 .. 20) { last unless kill 0, -$pid; select undef, undef, undef, 0.5 } kill "KILL", -$pid; exit 124 }
+        exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+    ' "$secs" "$@"
+    fi
+}
+# A browser run, given 300 s.
+bounded() { boundedFor 300 "$@"; }
 
 # Every leg runs a debug build and a release build, natively and on the web (kyoten's rendering.md § Decided,
 # 2026-11-17): a wasm release runs Closure over the page's JS since kama 0.9.966 (KR-289), which renames every name it
@@ -305,6 +327,31 @@ gateCase "a line holding the one wanted and more is not it" \
 gateCase "a line the log does not hold is not found" \
     "FAIL crafted: its program never said \"build: debug\", so the leg ran another build"$'\n'"failed=1" \
     "$(failed=0; builtAs tests/out/crafted-cr.log debug crafted; echo "failed=$failed")"
+# The bound where there is no `timeout`, as on macOS (boundedFor): `command` is a crafted function here that finds none,
+# so a run is stopped by the other way, its children with it, and one that ends by itself keeps its status. On Windows
+# msys2 always has `timeout`, and the perl a runner finds there makes no process group, so there the gate holds that
+# alone.
+case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*)
+    gateCase "on Windows, timeout is on PATH, so no run is bounded the other way" "found" \
+        "$(command -v timeout >/dev/null 2>&1 && echo found || echo missing)" ;;
+*)
+    noTimeout() { (command() { [ "$2" = timeout ] && return 1; builtin command "$@"; }; boundedFor "$@"); }
+    gateCase "with no timeout on PATH, a run past its bound is stopped, what it started with it, and says 124" "status 124, in time, nothing left" \
+        "$(began="$(date +%s)"; code=0; noTimeout 1 bash -c 'sleep 20 & echo $! > tests/out/bounded-child.pid; wait' || code=$?
+           in="in time"; [ $(( $(date +%s) - began )) -lt 15 ] || in="late"
+           left="nothing left"; ! kill -0 "$(cat tests/out/bounded-child.pid)" 2>/dev/null || left="its child left running"
+           echo "status $code, $in, $left")"
+    gateCase "with no timeout on PATH, what a run started that does not stop when asked is killed, so it holds no pipe" "ended in time" \
+        "$(began="$(date +%s)"; noTimeout 1 bash -c '(trap "" TERM; sleep 40; sleep 40) & wait' | cat > /dev/null
+           [ $(( $(date +%s) - began )) -lt 25 ] && echo "ended in time" || echo "late")"
+    gateCase "with no timeout on PATH, a run that ends within its bound keeps its output and its status" "said it, status 7" \
+        "$(code=0; said="$(noTimeout 20 bash -c 'echo said it; exit 7')" || code=$?; echo "$said, status $code")"
+    # TERM, not ABRT: a bash that aborts is a crash of one of the system's programs, which Ubuntu tells its user of.
+    gateCase "with no timeout on PATH, a run a signal ends says so as a shell does" "status 143" \
+        "$(code=0; noTimeout 20 bash -c 'kill -TERM $$' 2>/dev/null || code=$?; echo "status $code")"
+    ;;
+esac
 # What each browser's leg differs in (legDifferences, above): Firefox's fallback adapter is WARP, Direct3D 12's, on
 # Windows and Mesa's lavapipe on Linux (measured on kyoten's Linux box: with NVIDIA's Vulkan driver alone it offers no
 # fallback adapter, and with lavapipe's alone it offers lavapipe), and on macOS it offers none, as Metal offers none
