@@ -1,6 +1,6 @@
 {
   "name": "@kama/gpu",
-  "version": "0.2.0",
+  "version": "0.1.2",
   "license": "MIT OR Apache-2.0",
   "description": "The safe WebGPU binding: wgpu handles as RAII resources and a typed surface acquire, growing toward the whole of webgpu.h",
   "repository": "https://github.com/cosmic-canopy/kama-gpu",

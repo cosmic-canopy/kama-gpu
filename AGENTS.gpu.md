@@ -2018,9 +2018,9 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
 
 21. **Built on 2026-12-30: queries and timestamps (GPU-6)** (kama 0.9.1126), for `@kama/graphics`' culling on the GPU,
     which starts with reading what a pass costs. Decided by the owner before it was built: one release with GPU-7,
-    0.2.0; one `QuerySet` type made with its kind, as WebGPU, webgpu.h and Rust's wgpu have it, a wrong kind being a
-    validation error, never a type for each kind; and a timestamp inside a pass (`WriteTimestamp`) left to GPU-10, since
-    WebGPU has none.
+    numbered 0.1.2 on 2026-12-31 since no program needs a change; one `QuerySet` type made with its kind, as WebGPU,
+    webgpu.h and Rust's wgpu have it, a wrong kind being a validation error, never a type for each kind; and a timestamp
+    inside a pass (`WriteTimestamp`) left to GPU-10, since WebGPU has none.
     - **Measured before building** (kyoten's `.scratch/gpu67/`, `probe.c` on an RTX 4090 and on llvmpipe over Vulkan,
       `page.html` in the pinned Chrome for Testing 157 and Firefox 160):
       - **Natively a query nothing has written hangs the GPU as it is resolved,** on NVIDIA's Vulkan driver, and so does
