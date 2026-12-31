@@ -544,6 +544,8 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     - a clear colour or depth clear value that is not a finite number, which a browser throws on (decision 9);
     - depth or stencil ops on a view whose format lacks that aspect, which wgpu-native takes (decision 10). Read-only
       there is taken on both legs, so it is passed on;
+    - a depth or stencil view as a colour attachment after another, on which wgpu-native v29 ends the program
+      (decision 9);
     - natively on Direct3D 12 below wgpu-native 30, a pipeline that writes an aspect the pass holds, at `setPipeline`.
       There a depth-stencil attachment read-only in every aspect its format has, on a texture made without
       TextureBinding, is begun writable, loaded and stored, its contents as they were, since wgpu 29 loses the device

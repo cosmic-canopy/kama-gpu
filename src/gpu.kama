@@ -4271,6 +4271,7 @@ type resource CommandEncoder {
 
         // the colour attachments, an empty one as no view, which both legs read as WebGPU's null
         DynamicArray<WGPURenderPassColorAttachment> colors = DynamicArray.empty();
+        bool given = false;   // a colour attachment before this one
         isize i = 0;
         while (i < descriptor.colorList.length()) {
             WGPURenderPassColorAttachment a = WGPURenderPassColorAttachment.zero();
@@ -4280,6 +4281,21 @@ type resource CommandEncoder {
             match (descriptor.colorList[i]) {
                 case Some(value: c): {
                     a.view = c.target.raw();
+                    // A depth or stencil view after another attachment ends a native program: wgpu 29 adds up every one's
+                    // bytes before it looks at that one. It is refused here, its place left empty. A first one wgpu and a
+                    // browser refuse themselves, and one made elsewhere has no format kept.
+                    Optional<TextureFormat> seen = TextureFormat::fromValue(value: c.target.form);
+                    match (seen) {
+                        case Some(value: f): {
+                            if (given && (hasDepth(format: f) || hasStencil(format: f))) {
+                                a.view = null;
+                                string named = f.name();
+                                if (refused.isEmpty()) { refused = "${what} gives colour attachment ${i} a view in ${named}, which has no colour: WebGPU refuses it"; }
+                            }
+                        }
+                        case None: { }
+                    };
+                    given = true;
                     match (c.slice) { case Some(value: z): { a.depthSlice = countOf(n: z); } case None: { } };
                     match (c.resolved) { case Some(value: r): { a.resolveTarget = r.raw(); } case None: { } };
                     match (c.load) {

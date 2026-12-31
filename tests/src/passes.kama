@@ -181,7 +181,11 @@ type resource PassRun {
         else if (this.stage == 330) { this.misused(kind: 3, label: "depth unsaid", next: 331); }
         else if (this.stage == 331) { this.awaitNamed(name: "a depth format given no depth access is a validation error at finish", label: "depth unsaid", next: 340); }
         else if (this.stage == 340) { this.misused(kind: 4, label: "bare pass", next: 341); }
-        else if (this.stage == 341) { this.awaitNamed(name: "a pass with no attachments is a validation error at finish", label: "bare pass", next: 400); }
+        else if (this.stage == 341) { this.awaitNamed(name: "a pass with no attachments is a validation error at finish", label: "bare pass", next: 350); }
+        else if (this.stage == 350) { this.refused(kind: 9, label: "depth second", next: 351); }
+        else if (this.stage == 351) { this.awaitOne(name: "a depth view as the second colour attachment is a validation error at finish, not the end of the program", label: "depth second", says: "colour attachment 1 a view in Depth32Float, which has no colour", next: 360); }
+        else if (this.stage == 360) { this.misused(kind: 5, label: "stencil first", next: 361); }
+        else if (this.stage == 361) { this.awaitNamed(name: "a stencil view as the first colour attachment is a validation error at finish", label: "stencil first", next: 400); }
         else if (this.stage == 400) { this.render(kind: 20, next: 401); }
         else if (this.stage == 401) { this.awaitPixel(name: "a vertex buffer bound from an offset, for a size, is drawn from there", want: pixel(r: 255, g: 128, b: 64, a: 255), next: 410); }
         else if (this.stage == 410) { this.render(kind: 21, next: 411); }
@@ -955,7 +959,8 @@ unsafe fn RenderPipelineDescriptor passPipeline(ref ShaderModule m, int32 kind) 
 }
 
 // The passes the package refuses, by kind: 0 a NaN green; 1 an infinite alpha; 2 a NaN depth clear value; 3 a -inf
-// one; 4 stencil ops on Depth24Plus; 5 depth ops on Stencil8; 6 to 8 a NaN red, for the order and the scope.
+// one; 4 stencil ops on Depth24Plus; 5 depth ops on Stencil8; 6 to 8 a NaN red, for the order and the scope; 9 a depth
+// view as the second colour.
 unsafe fn RenderPassDescriptor refusedPass(ref Device d, int32 kind, const ref string label) {
     Texture color = colorTarget(d: d);
     RenderPassDescriptor p = RenderPassDescriptor.make();
@@ -978,6 +983,10 @@ unsafe fn RenderPassDescriptor refusedPass(ref Device d, int32 kind, const ref s
         a.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 0), store: StoreOp::Store));
         a.depth(access: DepthAccess::ReadWrite(load: DepthLoad::Clear(value: 1.0), store: StoreOp::Store));
         p = withDepth(color: color, depth: give a);
+    } else if (kind == 9) {
+        Texture depth = depthTarget(d: d, format: TextureFormat::Depth32Float);
+        p.color(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing()));
+        p.color(attachment: ColorAttachment.clearing(view: wholeView(t: depth), color: nothing()));
     } else {
         p = passOf(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: Color.of(r: notANumber(), g: 0.0, b: 0.0, a: 1.0)));
     }
@@ -986,7 +995,8 @@ unsafe fn RenderPassDescriptor refusedPass(ref Device d, int32 kind, const ref s
 }
 
 // The passes WebGPU refuses, by kind: 0 a depth slice on a 2D view; 1 a slice of 2^32 - 1 on one, webgpu.h's "no
-// slice"; 2 a depth clear value of 2; 3 a Depth24Plus attachment given no depth access; 4 no attachments.
+// slice"; 2 a depth clear value of 2; 3 a Depth24Plus attachment given no depth access; 4 no attachments; 5 a stencil
+// view as the first colour, one of colour after it.
 unsafe fn RenderPassDescriptor misusedPass(ref Device d, int32 kind, const ref string label) {
     Texture color = colorTarget(d: d);
     RenderPassDescriptor p = RenderPassDescriptor.make();
@@ -1000,6 +1010,10 @@ unsafe fn RenderPassDescriptor misusedPass(ref Device d, int32 kind, const ref s
     } else if (kind == 3) {
         Texture depth = depthTarget(d: d, format: TextureFormat::Depth24Plus);
         p = withDepth(color: color, depth: DepthStencilAttachment.make(view: wholeView(t: depth)));
+    } else if (kind == 5) {
+        Texture stencil = depthTarget(d: d, format: TextureFormat::Stencil8);
+        p.color(attachment: ColorAttachment.clearing(view: wholeView(t: stencil), color: nothing()));
+        p.color(attachment: ColorAttachment.clearing(view: wholeView(t: color), color: nothing()));
     }
     p.label(text: copy label);
     return p;

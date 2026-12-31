@@ -20,6 +20,10 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nanoseconds on every leg. Natively every query is written once as its set is made, since wgpu-native v29 hangs an
   NVIDIA GPU on resolving one that never was.
 
+- **Fixed: natively a render pass given a depth or stencil view as its second colour attachment, or a later one, ended the
+  program** (2026-12-30, kama 0.9.1126), where WebGPU reports a validation error. The package refuses such a view in its own
+  words now. 0.1.0 and 0.1.1 have the fault.
+
 ## [0.1.1] — 2026-12-25
 
 A compatibility release. 0.1.0 does not compile on kama 0.9.1156 and later, so on no kama release since 0.9.1232;
