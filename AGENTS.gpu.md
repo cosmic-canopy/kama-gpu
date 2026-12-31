@@ -2056,6 +2056,18 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **Firefox reports an uncaptured error once a device for each message** (`Device::CheckNewWarning`, read in its
       source): a program that draws the same mistake every frame hears of it once there, and a case whose error words
       an earlier one's hears nothing.
+22. **Built on 2026-12-30: indirect draws and dispatches (GPU-7's first part)** (kama 0.9.1126): `drawIndirect` and
+    `drawIndexedIndirect` on a render pass, `dispatchWorkgroupsIndirect` on a compute pass. The owner left multi-draw,
+    which WebGPU does not have, to GPU-10 as a native device feature.
+    - **Each hands its offset over through `inRange`, and nothing else is refused by the package.** Natively an offset of
+      2^64 - 4 ends the program: wgpu 29 adds the draw's size to it before comparing with the buffer's, the sum wraps past
+      2^64 and passes, and an assert further on fails (`indirect_validation/draw.rs`). Clamped to 2^53 - 256 it is WebGPU's
+      validation error. In a browser it would throw. Every other misuse is a validation error on every leg.
+    - **Two things WebGPU leaves silent** are in the SPEC, since no error says so on any leg: a first instance other than
+      0 without `IndirectFirstInstance` draws nothing, and a dispatch count past the limit runs none.
+    - **The cases** (`tests/src/indirect.kama`): 25 natively. The first is the shape `@kama/graphics` culls with, a
+      compute pass counting instances and the draw after it reading them. **Mutations: 14 of 14 caught** (`m7.py`), 11
+      natively and 3 in Firefox.
 
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it

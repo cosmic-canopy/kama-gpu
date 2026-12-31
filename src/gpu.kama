@@ -122,6 +122,8 @@ import {
     gpu::native::computePipelineStart, gpu::native::computePipelineHandle,
     gpu::native::createQuerySetOf, gpu::native::querySetAddRef, gpu::native::querySetRelease, gpu::native::querySetGetCount,
     gpu::native::querySetGetType, gpu::native::commandEncoderResolveQuerySet,
+    gpu::native::renderPassEncoderDrawIndirect, gpu::native::renderPassEncoderDrawIndexedIndirect,
+    gpu::native::computePassEncoderDispatchWorkgroupsIndirect,
     gpu::native::renderPassEncoderBeginOcclusionQuery, gpu::native::renderPassEncoderEndOcclusionQuery,
     gpu::native::WGPUQuerySetDescriptor, gpu::native::WGPUQueryType, gpu::native::WGPUPassTimestampWrites,
     window::Window, window::NativeWindow, window::NativeKind, window::Size,
@@ -4461,6 +4463,21 @@ type resource RenderPass {
                                      firstIndex: firstIndex, baseVertex: baseVertex, firstInstance: firstInstance);
     }
 
+    // Draw with the counts `indirectBuffer` holds at `indirectOffset`, four uint32 in `draw`'s order (WebGPU's
+    // `drawIndirect`; GPU-7), read as the GPU draws, so an earlier pass of the same encoder may have written them. What
+    // WebGPU refuses is a validation error at `finish()`: an offset not a multiple of 4, counts past the buffer's end, a
+    // buffer without `Indirect`. A first instance other than 0 on a device without `Feature::IndirectFirstInstance`
+    // draws nothing, and no error says so. An offset past 2^53 - 1 is clamped.
+    public unsafe fn void drawIndirect(const ref Buffer indirectBuffer, uint64 indirectOffset) {
+        renderPassEncoderDrawIndirect(renderPassEncoder: this.pass.raw(), indirectBuffer: indirectBuffer.raw(),
+                                      indirectOffset: inRange(v: indirectOffset));
+    }
+    // The same with `drawIndexed`'s five, its `baseVertex` an int32 (WebGPU's `drawIndexedIndirect`).
+    public unsafe fn void drawIndexedIndirect(const ref Buffer indirectBuffer, uint64 indirectOffset) {
+        renderPassEncoderDrawIndexedIndirect(renderPassEncoder: this.pass.raw(), indirectBuffer: indirectBuffer.raw(),
+                                             indirectOffset: inRange(v: indirectOffset));
+    }
+
     // The vertex buffer in `slot`: `binding`'s range of its buffer (WebGPU's `setVertexBuffer`). There is no unbind
     // (decision 11): a draw needs every slot its pipeline reads, and ignores the rest. A slot at 2^31 or above, and an
     // offset or size past 2^53 - 1, are clamped where a browser would throw, so WebGPU refuses them (decision 9).
@@ -4614,6 +4631,14 @@ type resource ComputePass {
         computePassEncoderDispatchWorkgroups(computePassEncoder: this.pass.raw(), workgroupCountX: u31Of(n: workgroupCountX),
                                              workgroupCountY: u31Of(n: workgroupCountY),
                                              workgroupCountZ: u31Of(n: workgroupCountZ));
+    }
+
+    // Run the three counts `indirectBuffer` holds at `indirectOffset`, in `dispatchWorkgroups`' order (WebGPU's
+    // `dispatchWorkgroupsIndirect`; GPU-7), refused as `drawIndirect` is. A count past maxComputeWorkgroupsPerDimension
+    // runs none, and no error says so.
+    public unsafe fn void dispatchWorkgroupsIndirect(const ref Buffer indirectBuffer, uint64 indirectOffset) {
+        computePassEncoderDispatchWorkgroupsIndirect(computePassEncoder: this.pass.raw(), indirectBuffer: indirectBuffer.raw(),
+                                                     indirectOffset: inRange(v: indirectOffset));
     }
 
     // The pass is over: its encoder is handed back, to record on and finish.

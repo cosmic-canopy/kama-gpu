@@ -1,0 +1,279 @@
+// GPU-7's first half, a step a tick on every leg: draws and dispatches whose counts are read from a buffer.
+//
+// The first case is what @kama/graphics culls with next (its GFX-2): a compute pass writes how many instances to draw,
+// and the draw after it reads that. Every draw is of columns: instance i covers column i of a SIDE by SIDE target, so
+// what was drawn, how many and which, is read back from one row of texels.
+//
+// Two devices: one of WebGPU's defaults, and one given `IndirectFirstInstance`, where the adapter offers it.
+
+import {
+    core::println,
+    std::collections::DynamicArray,
+    gpu::Feature, gpu::FeatureSet, gpu::Color, gpu::CommandEncoder, gpu::Buffer, gpu::BufferUsage,
+    gpu::RenderPass, gpu::RenderPassDescriptor, gpu::ColorAttachment,
+    gpu::ComputePass, gpu::ComputePassDescriptor, gpu::ComputePipeline, gpu::ComputePipelineDescriptor, gpu::ComputeState,
+    gpu::Texture, gpu::TextureDescriptor, gpu::TextureViewDescriptor, gpu::TextureFormat, gpu::TextureUsage,
+    gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState, gpu::IndexFormat,
+    gpu::Layout, gpu::RenderPipelineDescriptor, gpu::RenderPipeline, gpu::ShaderModule,
+    gpu::BindGroup, gpu::BindGroupDescriptor, gpu::BindingResource, gpu::BufferBinding,
+    Bench, FIRST, DONE, Verdicts,
+};
+export { IndirectRun, columnsWgsl };
+
+comptime uint32 SIDE = 16;
+comptime uint32 ROW = 256;     // a copied row's bytes: WebGPU's alignment
+
+// Instance i covers column i, of 16, in red.
+fn string columnsWgsl() { return "@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));\n    let p = at[v % 6u];\n    return vec4f((f32(i) + p.x) / 8.0 - 1.0, p.y * 2.0 - 1.0, 0.5, 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
+
+// A draw's four counts written as a culling pass does: five instances counted one at a time.
+fn string culledWgsl() { return "@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>>;\n@compute @workgroup_size(8)\nfn main(@builtin(local_invocation_index) i: u32) {\n    if (i == 0u) { atomicStore(&counts[0], 6u); }\n    if (i < 5u) { atomicAdd(&counts[1], 1u); }\n}\n"; }
+
+// The first invocation of each workgroup counts it, and keeps the largest workgroup id it saw on each axis, plus one.
+fn string workgroupsWgsl() { return "@group(0) @binding(0) var<storage, read_write> out: array<atomic<u32>>;\n@compute @workgroup_size(1)\nfn main(@builtin(workgroup_id) w: vec3<u32>) {\n    atomicAdd(&out[0], 1u);\n    atomicMax(&out[1], w.x + 1u);\n    atomicMax(&out[2], w.y + 1u);\n    atomicMax(&out[3], w.z + 1u);\n}\n"; }
+
+fn DynamicArray<uint32> ten(uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f, uint32 g, uint32 h, uint32 i, uint32 j) {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    list.add(item: a); list.add(item: b); list.add(item: c); list.add(item: d); list.add(item: e);
+    list.add(item: f); list.add(item: g); list.add(item: h); list.add(item: i); list.add(item: j);
+    return list;
+}
+
+type resource IndirectRun {
+    Bench plain;       // WebGPU's defaults
+    Bench offset;      // given IndirectFirstInstance, where the adapter offers it
+    bool onOffset = false;
+
+    public ctor make(bool adapterOptional) {
+        this.plain = Bench.make(cases: "indirect", adapterOptional: adapterOptional, features: FeatureSet.empty());
+        this.offset = Bench.make(cases: "indirect first instance", adapterOptional: adapterOptional,
+                                 features: FeatureSet.empty().with(feature: Feature::IndirectFirstInstance));
+    }
+
+    public fn ref Verdicts verdicts() { if (this.onOffset) { return this.offset.verdicts(); } return this.plain.verdicts(); }
+
+    // One tick's step: true once every case has run.
+    public unsafe fn bool step() {
+        if (!this.onOffset && this.plain.at() >= DONE) { this.onOffset = true; }
+        if (this.onOffset) { this.offsetStep(); return this.offset.at() >= DONE; }
+        this.plainStep();
+        return false;
+    }
+
+    unsafe fn void plainStep() {
+        this.plain.tick();
+        int32 s = this.plain.at();
+        if (s < FIRST) { this.plain.opening(); }
+        else if (s == 10) { culled(on: this.plain); this.plain.next(to: 11); }
+        else if (s == 11) { awaitColumns(on: this.plain, name: "a draw reads the counts a compute pass wrote before it: the five instances it counted, and no more", from: 0, count: 5, next: 12); }
+        else if (s == 12) { this.plain.awaitNone(name: "and it is taken with no error", next: 20); }
+        // the first record asks for 9 columns, the one drawn from its own offset for 3
+        else if (s == 20) { drawn(on: this.plain, indexed: false, counts: ten(a: 6, b: 9, c: 0, d: 0, e: 6, f: 3, g: 0, h: 0, i: 0, j: 0), at: 16); this.plain.next(to: 21); }
+        else if (s == 21) { awaitColumns(on: this.plain, name: "drawIndirect draws the four counts at its offset", from: 0, count: 3, next: 22); }
+        else if (s == 22) { drawn(on: this.plain, indexed: true, counts: ten(a: 6, b: 9, c: 0, d: 0, e: 0, f: 6, g: 4, h: 0, i: 0, j: 0), at: 20); this.plain.next(to: 23); }
+        else if (s == 23) { awaitColumns(on: this.plain, name: "drawIndexedIndirect draws the five counts at its offset", from: 0, count: 4, next: 24); }
+        else if (s == 24) { this.plain.awaitNone(name: "and both are taken with no error", next: 30); }
+        else if (s == 30) { drawn(on: this.plain, indexed: false, counts: ten(a: 6, b: 3, c: 0, d: 2, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0), at: 0); this.plain.next(to: 31); }
+        else if (s == 31) { awaitColumns(on: this.plain, name: "a first instance of 2 on a device without IndirectFirstInstance draws nothing", from: 0, count: 0, next: 32); }
+        else if (s == 32) { this.plain.awaitNone(name: "and no error says so", next: 40); }
+        else if (s == 40) { this.ran(counts: ten(a: 9, b: 1, c: 1, d: 3, e: 2, f: 4, g: 0, h: 0, i: 0, j: 0), at: 12); this.plain.next(to: 41); }
+        else if (s == 41) { this.awaitRan(name: "dispatchWorkgroupsIndirect runs the three counts at its offset: 3 x 2 x 4 workgroups, each once", x: 3, y: 2, z: 4, next: 42); }
+        else if (s == 42) { this.ran(counts: ten(a: 65536, b: 1, c: 1, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0), at: 0); this.plain.next(to: 43); }
+        else if (s == 43) { this.awaitRan(name: "a count of 65,536 workgroups, past maxComputeWorkgroupsPerDimension, runs none", x: 0, y: 0, z: 0, next: 44); }
+        else if (s == 44) { this.plain.awaitNone(name: "and no error says so of either", next: 50); }
+        else if (s >= 50 && s < 74) {
+            // each of the three calls, by what WebGPU refuses of it
+            int32 kind = (s - 50) / 2;
+            string call = kind % 3 == 0 ? "drawIndirect" : kind % 3 == 1 ? "drawIndexedIndirect" : "dispatchWorkgroupsIndirect";
+            string what = kind < 3 ? " at an offset not a multiple of 4 is a validation error"
+                        : kind < 6 ? " whose counts pass the buffer's end is a validation error"
+                        : kind < 9 ? " from a buffer without Indirect is a validation error"
+                        : " at an offset of 2^64 - 4 is a validation error, not the end of the program";
+            if (s % 2 == 0) { this.refused(call: kind % 3, how: kind / 3); this.plain.next(to: s + 1); }
+            else { this.plain.awaitOne(name: call + what, saying: "", next: s == 73 ? DONE : s + 1); }
+        }
+    }
+
+    unsafe fn void offsetStep() {
+        this.offset.tick();
+        int32 s = this.offset.at();
+        if (s < FIRST) { this.offset.opening(); }
+        else if (s == 10) {
+            if (this.offset.has(feature: Feature::IndirectFirstInstance)) { this.offset.next(to: 20); }
+            else { println(s: "skip the indirect first instance's cases: the adapter does not offer it"); this.offset.next(to: DONE); }
+        }
+        else if (s == 20) { drawn(on: this.offset, indexed: false, counts: ten(a: 6, b: 3, c: 0, d: 2, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0), at: 0); this.offset.next(to: 21); }
+        else if (s == 21) { awaitColumns(on: this.offset, name: "with IndirectFirstInstance, a first instance of 2 draws instances 2 to 4", from: 2, count: 3, next: 22); }
+        else if (s == 22) { drawn(on: this.offset, indexed: true, counts: ten(a: 6, b: 2, c: 0, d: 0, e: 7, f: 0, g: 0, h: 0, i: 0, j: 0), at: 0); this.offset.next(to: 23); }
+        else if (s == 23) { awaitColumns(on: this.offset, name: "and an indexed draw's first instance of 7 draws instances 7 and 8", from: 7, count: 2, next: 24); }
+        else if (s == 24) { this.offset.awaitNone(name: "and both are taken with no error", next: DONE); }
+    }
+
+    // `counts` read by one dispatch at `at`, its workgroups counted.
+    unsafe fn void ran(DynamicArray<uint32> counts, uint64 at) {
+        ComputePipeline pipeline = computeOf(on: this.plain, wgsl: workgroupsWgsl());
+        Buffer out = this.plain.emptyBuffer(size: 16, usage: BufferUsage::Storage | BufferUsage::CopySrc, label: "workgroups run");
+        BindGroup group = groupOf(on: this.plain, pipeline: pipeline, buffer: out);
+        Buffer from = this.plain.buffer(size: 40, usage: BufferUsage::Indirect | BufferUsage::CopyDst, label: "counts", words: counts);
+        CommandEncoder enc = this.plain.encoder();
+        ComputePass pass = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+        pass.setPipeline(pipeline: pipeline);
+        pass.setBindGroup(index: 0, group: group);
+        pass.dispatchWorkgroupsIndirect(indirectBuffer: from, indirectOffset: at);
+        CommandEncoder after = give pass.end();
+        this.plain.submitted(encoder: give after);
+        this.plain.read(source: out, size: 16);
+    }
+
+    unsafe fn void awaitRan(const ref string name, uint32 x, uint32 y, uint32 z, int32 next) {
+        match (this.plain.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    uint32 n = this.plain.word32(index: 0);
+                    uint32 a = this.plain.word32(index: 1);
+                    uint32 b = this.plain.word32(index: 2);
+                    uint32 c = this.plain.word32(index: 3);
+                    if (n != x * y * z || a != x || b != y || c != z) { why = "${n} ran, over ${a} x ${b} x ${c}"; }
+                }
+                this.plain.verdict(name: name, why: give why);
+                this.plain.next(to: next);
+            }
+        };
+    }
+
+    // What WebGPU refuses of an indirect call: 0 `drawIndirect`, 1 `drawIndexedIndirect`, 2 `dispatchWorkgroupsIndirect`;
+    // 0 an offset off 4, 1 counts past the end, 2 no `Indirect`, 3 an offset of 2^64 - 4. Each is recorded whole but for
+    // that, and each call's offset and buffer are its own: Firefox reports a message it has given a device before no more.
+    unsafe fn void refused(int32 call, int32 how) {
+        BufferUsage uses = how == 2 ? BufferUsage::CopyDst : BufferUsage::Indirect;
+        Buffer from = this.plain.emptyBuffer(size: 64, usage: uses, label: "counts refused ${call}");
+        uint64 at = how == 0 ? cast<uint64>(6 + 4 * call) : how == 1 ? 56 : how == 3 ? 0xFFFFFFFFFFFFFFFC : 0;
+        CommandEncoder enc = this.plain.encoder();
+        if (call == 2) {
+            ComputePipeline pipeline = computeOf(on: this.plain, wgsl: workgroupsWgsl());
+            Buffer out = this.plain.emptyBuffer(size: 16, usage: BufferUsage::Storage, label: "workgroups run");
+            BindGroup group = groupOf(on: this.plain, pipeline: pipeline, buffer: out);
+            ComputePass pass = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+            pass.setPipeline(pipeline: pipeline);
+            pass.setBindGroup(index: 0, group: group);
+            pass.dispatchWorkgroupsIndirect(indirectBuffer: from, indirectOffset: at);
+            CommandEncoder after = give pass.end();
+            this.plain.unsent(encoder: give after);
+            return;
+        }
+        RenderPipeline pipeline = columns(on: this.plain);
+        Texture target = columnTarget(on: this.plain);
+        RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+        pass.setPipeline(pipeline: pipeline);
+        if (call == 0) { pass.drawIndirect(indirectBuffer: from, indirectOffset: at); }
+        else {
+            pass.setIndexBuffer(binding: BufferBinding.whole(buffer: sixIndices(on: this.plain)), format: IndexFormat::Uint32);
+            pass.drawIndexedIndirect(indirectBuffer: from, indirectOffset: at);
+        }
+        CommandEncoder after = give pass.end();
+        this.plain.unsent(encoder: give after);
+    }
+}
+
+unsafe fn ComputePipeline computeOf(ref Bench on, string wgsl) {
+    ShaderModule m = on.shader(wgsl: give wgsl, label: "an indirect case's");
+    return on.gpu().createComputePipeline(descriptor: ComputePipelineDescriptor.make(
+        layout: Layout::Auto, compute: ComputeState.make(module: give m, entryPoint: "main")));
+}
+unsafe fn BindGroup groupOf(ref Bench on, ref ComputePipeline pipeline, ref Buffer buffer) {
+    BindGroupDescriptor gd = BindGroupDescriptor.make(layout: pipeline.getBindGroupLayout(index: 0));
+    gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: copy buffer)));
+    return on.gpu().createBindGroup(descriptor: give gd);
+}
+unsafe fn RenderPipeline columns(ref Bench on) {
+    ShaderModule m = on.shader(wgsl: columnsWgsl(), label: "columns");
+    RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+    FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+    f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+    p.fragment(state: give f);
+    return on.gpu().createRenderPipeline(descriptor: give p);
+}
+unsafe fn Texture columnTarget(ref Bench on) {
+    return on.gpu().createTexture(descriptor: TextureDescriptor.make(width: SIDE, height: SIDE, format: TextureFormat::RGBA8Unorm,
+                                                                     usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc));
+}
+unsafe fn RenderPassDescriptor columnPass(ref Texture target) {
+    RenderPassDescriptor p = RenderPassDescriptor.make();
+    p.color(attachment: ColorAttachment.clearing(view: target.createView(descriptor: TextureViewDescriptor.make()),
+                                                 color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
+    return p;
+}
+unsafe fn Buffer sixIndices(ref Bench on) {
+    return on.buffer(size: 40, usage: BufferUsage::Index | BufferUsage::CopyDst, label: "indices",
+                     words: ten(a: 0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 0, h: 0, i: 0, j: 0));
+}
+
+// The target's texels copied out, for `awaitColumns`, in the commands of `encoder`.
+unsafe fn void shown(ref Bench on, CommandEncoder encoder, ref Texture target) {
+    Buffer texels = on.emptyBuffer(size: cast<uint64>(ROW * SIDE), usage: BufferUsage::MapRead | BufferUsage::CopyDst, label: "columns drawn");
+    encoder.copyTextureToBuffer(texture: target, buffer: texels, width: SIDE, height: SIDE, bytesPerRow: ROW);
+    on.submitted(encoder: give encoder);
+    on.mapped(from: give texels, size: cast<uint64>(ROW * SIDE));
+}
+
+// A draw of `counts` at `at`, indexed or not.
+unsafe fn void drawn(ref Bench on, bool indexed, DynamicArray<uint32> counts, uint64 at) {
+    RenderPipeline pipeline = columns(on: on);
+    Buffer from = on.buffer(size: 40, usage: BufferUsage::Indirect | BufferUsage::CopyDst, label: "counts", words: counts);
+    Texture target = columnTarget(on: on);
+    CommandEncoder enc = on.encoder();
+    RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+    pass.setPipeline(pipeline: pipeline);
+    if (indexed) {
+        pass.setIndexBuffer(binding: BufferBinding.whole(buffer: sixIndices(on: on)), format: IndexFormat::Uint32);
+        pass.drawIndexedIndirect(indirectBuffer: from, indirectOffset: at);
+    } else {
+        pass.drawIndirect(indirectBuffer: from, indirectOffset: at);
+    }
+    CommandEncoder after = give pass.end();
+    shown(on: on, encoder: give after, target: target);
+}
+
+// A compute pass that counts what to draw, and the draw that reads it, in one encoder.
+unsafe fn void culled(ref Bench on) {
+    ComputePipeline cull = computeOf(on: on, wgsl: culledWgsl());
+    Buffer counts = on.emptyBuffer(size: 16, usage: BufferUsage::Indirect | BufferUsage::Storage, label: "counted by compute");
+    BindGroup group = groupOf(on: on, pipeline: cull, buffer: counts);
+    RenderPipeline pipeline = columns(on: on);
+    Texture target = columnTarget(on: on);
+    CommandEncoder enc = on.encoder();
+    ComputePass count = give enc.beginComputePass(descriptor: ComputePassDescriptor.make());
+    count.setPipeline(pipeline: cull);
+    count.setBindGroup(index: 0, group: group);
+    count.dispatchWorkgroups(workgroupCountX: 1, workgroupCountY: 1, workgroupCountZ: 1);
+    CommandEncoder between = give count.end();
+    RenderPass pass = give between.beginRenderPass(descriptor: columnPass(target: target));
+    pass.setPipeline(pipeline: pipeline);
+    pass.drawIndirect(indirectBuffer: counts, indirectOffset: 0);
+    CommandEncoder after = give pass.end();
+    shown(on: on, encoder: give after, target: target);
+}
+
+// The columns drawn are the `count` from `from`, and no other.
+unsafe fn void awaitColumns(ref Bench on, const ref string name, uint32 from, uint32 count, int32 next) {
+    match (on.readDone()) {
+        case None: { return; }
+        case Some(value: said): {
+            string why = copy said;
+            if (why.isEmpty()) {
+                string seen = "";
+                bool right = true;
+                for (uint32 c = 0; c < SIDE; c = c + 1) {
+                    bool there = on.word32(index: cast<isize>(c)) != 0;
+                    seen = seen + (there ? "#" : ".");
+                    if (there != (c >= from && c < from + count)) { right = false; }
+                }
+                if (!right) { why = "the columns drawn are ${seen}"; }
+            }
+            on.verdict(name: name, why: give why);
+            on.next(to: next);
+        }
+    };
+}

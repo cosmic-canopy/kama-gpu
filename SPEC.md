@@ -568,6 +568,12 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     `setScissorRect(x:, y:, width:, height:)` and `setStencilReference(reference:)`;
   - `draw(vertexCount:, instanceCount:, firstVertex:, firstInstance:)` and `drawIndexed(indexCount:, instanceCount:,
     firstIndex:, baseVertex:, firstInstance:)`;
+  - `drawIndirect(indirectBuffer:, indirectOffset:)` and `drawIndexedIndirect(indirectBuffer:, indirectOffset:)`: the
+    same draws, their numbers read from a buffer made with `Indirect` as the GPU draws, `draw`'s four or `drawIndexed`'s
+    five in their order, 4 bytes each (AGENTS.gpu.md item 22). A compute pass earlier in the encoder may write them, so
+    the GPU decides how much is drawn. An offset not a multiple of 4, numbers past the buffer's end and a buffer without
+    `Indirect` are validation errors. **A first instance other than 0 needs `Feature::IndirectFirstInstance`**: without
+    it that draw draws nothing on every leg, and no error says so. An offset past 2^53 - 1 is clamped.
   - `beginOcclusionQuery(queryIndex:)` and `endOcclusionQuery()`, below.
 
   Where a browser would throw (decision 9):
@@ -602,7 +608,9 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   - `setBindGroup(index:, group:)`, and `setBindGroupWithOffsets(index:, group:, offsets:)` for its dynamic buffers'
     offsets, a `ConstView<uint32>` in binding order;
   - `dispatchWorkgroups(workgroupCountX:, workgroupCountY:, workgroupCountZ:)`. A dispatch of 0 workgroups runs none and
-    is taken; a count past the device's maxComputeWorkgroupsPerDimension is a validation error.
+    is taken; a count past the device's maxComputeWorkgroupsPerDimension is a validation error;
+  - `dispatchWorkgroupsIndirect(indirectBuffer:, indirectOffset:)`: the three counts read from a buffer, refused as an
+    indirect draw is. A count past maxComputeWorkgroupsPerDimension runs none, and no error says so.
 
   A count or an index at 2^31 or above is clamped to 2^31 - 1, where emdawnwebgpu would hand a browser a negative
   number, so WebGPU refuses it as it refuses the number given.

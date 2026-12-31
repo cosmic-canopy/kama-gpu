@@ -33,7 +33,7 @@ import {
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError, gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
     addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
-    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, sameInfo,
+    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, IndirectRun, sameInfo,
 };
 
 comptime uint32 SIDE = 64;
@@ -596,7 +596,7 @@ type resource Check implements App {
     Optional<Queue> queue = Optional::None;
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> read = Optional::None;
-    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 the query cases, 15 done
+    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 the query cases, 15 the indirect cases, 16 done
     Optional<SurfaceRun> surfaces = Optional::None;
     Optional<ErrorRun> errorRun = Optional::None;
     Optional<ShaderRun> shaderRun = Optional::None;
@@ -609,6 +609,7 @@ type resource Check implements App {
     Optional<KeptRun> keptRun = Optional::None;
     Optional<ComputeRun> computeRun = Optional::None;
     Optional<QueryRun> queryRun = Optional::None;
+    Optional<IndirectRun> indirectRun = Optional::None;
     Instant began = monotonicNow();
     int32 runs = 0;
     int32 failures = 0;
@@ -683,7 +684,8 @@ type resource Check implements App {
         if (this.stage == 12) { this.keptStep(); }
         if (this.stage == 13) { this.computeStep(); }
         if (this.stage == 14) { this.queryStep(); }
-        if (this.stage == 15) { return this.finish(); }
+        if (this.stage == 15) { this.indirectStep(); }
+        if (this.stage == 16) { return this.finish(); }
         return 1;
     }
 
@@ -876,6 +878,23 @@ type resource Check implements App {
         pending.verdicts().clear();
         this.queryRun = Optional::Some(value: give pending);
         if (done) { this.queryRun = Optional::None; this.stage = 15; }
+    }
+
+    // GPU-7's indirect cases (tests/src/indirect.kama), a step this tick, their verdicts reported here.
+    unsafe fn void indirectStep() {
+        Optional<IndirectRun> taken = replace(place: this.indirectRun, with: Optional::None);
+        IndirectRun pending = match (give taken) { case Some(value: r): give r; case None: IndirectRun.make(adapterOptional: adapterOptional()); };
+        bool done = pending.step();
+        isize i = 0;
+        while (i < pending.verdicts().count()) {
+            string name = pending.verdicts().nameAt(at: i);
+            string why = pending.verdicts().whyAt(at: i);
+            this.verdict(name: name, why: why);
+            i = i + 1;
+        }
+        pending.verdicts().clear();
+        this.indirectRun = Optional::Some(value: give pending);
+        if (done) { this.indirectRun = Optional::None; this.stage = 16; }
     }
 
     unsafe fn void awaitAdapter() {

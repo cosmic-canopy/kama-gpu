@@ -5,6 +5,9 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.0] — unreleased
 
+- **New: indirect draws and dispatches** (2026-12-30, kama 0.9.1126; AGENTS.gpu.md item 22, GPU-7's first part).
+  `drawIndirect` and `drawIndexedIndirect` on a render pass, and `dispatchWorkgroupsIndirect` on a compute pass, read
+  their numbers from a buffer made with `BufferUsage::Indirect`, so a compute pass can decide how much is drawn.
 - **New: queries and timestamps** (2026-12-30, kama 0.9.1126; AGENTS.gpu.md item 21, GPU-6).
   `device.createQuerySet(descriptor:)` makes a `QuerySet` of occlusion queries or timestamps. A render pass counts the
   samples that show between `beginOcclusionQuery(queryIndex:)` and `endOcclusionQuery()`; either kind of pass writes the

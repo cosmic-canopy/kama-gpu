@@ -13,7 +13,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 - wgpu-native's wgpu.h `7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284`
 - emdawnwebgpu's webgpu.h `84523a6069f16faef986f5264b0e5d5543b98df4b65a6795787d8e6c09075177`
 
-**webgpu.h: 116 of 207 called.** On both legs, 116 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
+**webgpu.h: 119 of 207 called.** On both legs, 119 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
 
 **wgpu.h, wgpu-native's own extensions, apart: 2 of 22 called.**
 
@@ -182,7 +182,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuCommandEncoderRelease` | both | yes |
 | `wgpuDeviceCreateCommandEncoder` | both | yes |
 
-### Render passes and bundles, 13 of 44
+### Render passes and bundles, 15 of 44
 
 | Function | Legs | Called |
 |---|---|---|
@@ -209,8 +209,8 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuRenderBundleEncoderRelease` | both | no |
 | `wgpuRenderPassEncoderDraw` | both | yes |
 | `wgpuRenderPassEncoderDrawIndexed` | both | yes |
-| `wgpuRenderPassEncoderDrawIndexedIndirect` | both | no |
-| `wgpuRenderPassEncoderDrawIndirect` | both | no |
+| `wgpuRenderPassEncoderDrawIndexedIndirect` | both | yes |
+| `wgpuRenderPassEncoderDrawIndirect` | both | yes |
 | `wgpuRenderPassEncoderEnd` | both | yes |
 | `wgpuRenderPassEncoderExecuteBundles` | both | no |
 | `wgpuRenderPassEncoderInsertDebugMarker` | both | no |
@@ -231,13 +231,13 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuRenderPassEncoderMultiDrawIndirect` | emdawnwebgpu; wgpu.h natively | no |
 | `wgpuRenderPassEncoderMultiDrawIndexedIndirect` | emdawnwebgpu; wgpu.h natively | no |
 
-### Compute passes, 6 of 13
+### Compute passes, 7 of 13
 
 | Function | Legs | Called |
 |---|---|---|
 | `wgpuCommandEncoderBeginComputePass` | both | yes |
 | `wgpuComputePassEncoderDispatchWorkgroups` | both | yes |
-| `wgpuComputePassEncoderDispatchWorkgroupsIndirect` | both | no |
+| `wgpuComputePassEncoderDispatchWorkgroupsIndirect` | both | yes |
 | `wgpuComputePassEncoderEnd` | both | yes |
 | `wgpuComputePassEncoderInsertDebugMarker` | both | no |
 | `wgpuComputePassEncoderPopDebugGroup` | both | no |
