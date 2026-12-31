@@ -483,7 +483,8 @@ unsafe fn RenderPipelineDescriptor drawing(ref Bench on, string wgsl, const ref 
     return p;
 }
 unsafe fn RenderPipeline pipelineOf(ref Bench on, string wgsl, string label) {
-    return on.gpu().createRenderPipeline(descriptor: drawing(on: on, wgsl: give wgsl, label: label, format: TextureFormat::RGBA8Unorm));
+    RenderPipelineDescriptor p = drawing(on: on, wgsl: give wgsl, label: label, format: TextureFormat::RGBA8Unorm);
+    return on.gpu().createRenderPipeline(descriptor: give p);
 }
 // The columns, tested against depth, and writing it or not.
 unsafe fn RenderPipeline depthPipeline(ref Bench on, bool writes) {
@@ -644,7 +645,10 @@ unsafe fn RenderBundle misrecorded(ref Bench on, int32 kind) {
     RenderBundleEncoder e = on.gpu().createRenderBundleEncoder(descriptor: give d);
 
     // its pipeline
-    if (kind == 0) { e.setPipeline(pipeline: on.gpu().createRenderPipeline(descriptor: drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::BGRA8Unorm))); }
+    if (kind == 0) {
+        RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::BGRA8Unorm);
+        e.setPipeline(pipeline: on.gpu().createRenderPipeline(descriptor: give p));
+    }
     else if (kind == 1) {
         RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::RGBA8Unorm);
         p.multisampleMut().count = 4;
@@ -699,7 +703,8 @@ unsafe fn RenderBundle misrecorded(ref Bench on, int32 kind) {
     }
     if (kind == 15) { e.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: quietBuffer(on: on, label: label))); }
     if (kind == 21 || kind == 22) {
-        BindGroup none = on.gpu().createBindGroup(descriptor: BindGroupDescriptor.make(layout: on.gpu().createBindGroupLayout(descriptor: BindGroupLayoutDescriptor.make())));
+        BindGroupLayout bare = on.gpu().createBindGroupLayout(descriptor: BindGroupLayoutDescriptor.make());
+        BindGroup none = on.gpu().createBindGroup(descriptor: BindGroupDescriptor.make(layout: give bare));
         DynamicArray<uint32> offsets = DynamicArray.empty();
         offsets.add(item: 256);
         if (kind == 21) { e.setBindGroup(index: 99, group: none); }

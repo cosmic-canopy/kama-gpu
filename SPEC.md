@@ -809,7 +809,8 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   render and compute pipeline calls' aborts, its aborts on a render bundle it refuses, and its taking a colour target the
   fragment stage never writes among them;
 - `kama check` on the package and its tests;
-- `tests/`, one program run as a `std::app` `App`, a step a tick: 378 cases natively with a display, debug and release.
+- `tests/`, one program run as a `std::app` `App`, a step a tick: 524 cases natively with a display, debug and release
+  (Linux, where no surface is offered yet).
   Among them the compute cases (`tests/src/compute.kama`): `@kama/graphics`' scatter first, records written at the
   slots a second buffer names, one thread a word, read back through `copyBufferToBuffer` with every other slot's words
   kept, its layout given and read from the shader.
@@ -840,7 +841,7 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   passes open, a render pass begun beside a compute pass) refused as a use after a move, and a pass of either kind or
   an encoder copied refused as a type with no `copy`; and one flag set where another is wanted, held to its
   four refusals;
-- the web leg, headless, on the page's canvases: `tests/` (347 cases in Edge, 351 in Firefox and Chrome for Testing), `examples/clear` (60 frames on `#canvas`) and
+- the web leg, headless, on the page's canvases: `tests/` (521 cases in Chrome for Testing, 516 in Firefox), `examples/clear` (60 frames on `#canvas`) and
   `examples/triangle` (60 frames on `#canvas`, the last read back) under `kama run --target WASM --headless` in Edge,
   Chrome as installed and the pinned Firefox 160, each with the printErrors check and the read back's line. Firefox's run holds each of its differences, so the day one goes, its run fails:
   `maxImmediateSize` to 0 (`--no-immediates`); a WGSL warning to no message (`--no-shader-warnings`); a buffer of
