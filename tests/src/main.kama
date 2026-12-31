@@ -31,9 +31,10 @@ import {
     gpu::ErrorFilter, gpu::ErrorScope, gpu::ScopePop, gpu::PopStatus,
     gpu::Surface, gpu::SurfaceTexture, gpu::SurfaceError, gpu::SurfaceCapabilities, gpu::SurfaceConfig,
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError, gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType,
+    gpu::RenderBundle, gpu::RenderBundleEncoder, gpu::RenderBundleEncoderDescriptor,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
     addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
-    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, IndirectRun, sameInfo,
+    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, IndirectRun, BundleRun, sameInfo,
 };
 
 comptime uint32 SIDE = 64;
@@ -556,6 +557,12 @@ unsafe fn bool hugeBufferOutOfMemory() { return hasFlag(flag: "--huge-buffer-out
 // (GPU-4, part 4). Only Firefox's leg passes it, and the day Firefox names the pass, its cases fail and the flag goes.
 unsafe fn bool unnamedPassErrors() { return hasFlag(flag: "--unnamed-pass-errors"); }
 
+// `--unchecked-bundles`: a browser that drops a bundle encoder's `depthReadOnly` and `stencilReadOnly`, so that no bundle
+// may be executed in a pass holding either (Firefox 160, its bug 2093100), and takes any sample count of it, is held to
+// that, where every other leg is held to WebGPU's rules. Only Firefox's leg passes it, and the day Firefox reads them its
+// cases fail and the flag goes.
+unsafe fn bool uncheckedBundles() { return hasFlag(flag: "--unchecked-bundles"); }
+
 // `--unchecked-depth-slice`: a browser that takes a colour attachment's depth slice of 2^32 - 2 on a 2D view (Firefox
 // 160, measured on 2026-11-13, where it refuses a slice of 0 there), which WebGPU refuses, is held to taking it, where
 // every other leg is held to WebGPU's validation error. Only Firefox's leg passes it.
@@ -596,7 +603,7 @@ type resource Check implements App {
     Optional<Queue> queue = Optional::None;
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> read = Optional::None;
-    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 the query cases, 15 the indirect cases, 16 done
+    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 the query cases, 15 the indirect cases, 16 the bundle cases, 17 done
     Optional<SurfaceRun> surfaces = Optional::None;
     Optional<ErrorRun> errorRun = Optional::None;
     Optional<ShaderRun> shaderRun = Optional::None;
@@ -610,6 +617,7 @@ type resource Check implements App {
     Optional<ComputeRun> computeRun = Optional::None;
     Optional<QueryRun> queryRun = Optional::None;
     Optional<IndirectRun> indirectRun = Optional::None;
+    Optional<BundleRun> bundleRun = Optional::None;
     Instant began = monotonicNow();
     int32 runs = 0;
     int32 failures = 0;
@@ -685,7 +693,8 @@ type resource Check implements App {
         if (this.stage == 13) { this.computeStep(); }
         if (this.stage == 14) { this.queryStep(); }
         if (this.stage == 15) { this.indirectStep(); }
-        if (this.stage == 16) { return this.finish(); }
+        if (this.stage == 16) { this.bundleStep(); }
+        if (this.stage == 17) { return this.finish(); }
         return 1;
     }
 
@@ -895,6 +904,23 @@ type resource Check implements App {
         pending.verdicts().clear();
         this.indirectRun = Optional::Some(value: give pending);
         if (done) { this.indirectRun = Optional::None; this.stage = 16; }
+    }
+
+    // GPU-7's bundle cases (tests/src/bundles.kama), a step this tick, their verdicts reported here.
+    unsafe fn void bundleStep() {
+        Optional<BundleRun> taken = replace(place: this.bundleRun, with: Optional::None);
+        BundleRun pending = match (give taken) { case Some(value: r): give r; case None: BundleRun.make(adapterOptional: adapterOptional(), unchecked: uncheckedBundles()); };
+        bool done = pending.step();
+        isize i = 0;
+        while (i < pending.verdicts().count()) {
+            string name = pending.verdicts().nameAt(at: i);
+            string why = pending.verdicts().whyAt(at: i);
+            this.verdict(name: name, why: why);
+            i = i + 1;
+        }
+        pending.verdicts().clear();
+        this.bundleRun = Optional::Some(value: give pending);
+        if (done) { this.bundleRun = Optional::None; this.stage = 17; }
     }
 
     unsafe fn void awaitAdapter() {
@@ -2678,6 +2704,13 @@ unsafe fn Buffer pastLargest(ref Device device, uint64 by) {
     return device.createBuffer(descriptor: give d);
 }
 
+fn RenderBundleEncoderDescriptor adoptedBundle(string label) {
+    RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+    d.color(format: TextureFormat::RGBA8Unorm);
+    d.label(text: give label);
+    return d;
+}
+
 // MapRead may be combined only with CopyDst: a validation error.
 unsafe fn Buffer badBuffer(ref Device device) {
     BufferDescriptor d = BufferDescriptor.make(size: 16, usage: BufferUsage::MapRead | BufferUsage::Storage);
@@ -2854,6 +2887,19 @@ unsafe fn void errorCases(ref Check t, ref Instance instance) {
     DeviceErrors overSaid = a.takeErrors();
     t.verdict(name: "a set of 4,097 queries on an adopted device is one validation error at its maker, not the end of the program",
               why: holds(errs: overSaid, want: 1, kind: GpuErrorKind::Validation));
+    // Natively a bundle is tried out before it is made, and an adopted device's errors never reach the package's callback,
+    // so wgpu-native's own scopes catch the trial's: one bundle right, one drawing with no pipeline.
+    RenderBundleEncoder right = adopted.createRenderBundleEncoder(descriptor: adoptedBundle(label: "right"));
+    RenderBundle made = give right.finish();
+    DeviceErrors rightSaid = a.takeErrors();
+    t.verdict(name: "a render bundle made on an adopted device is taken, and says nothing to its maker",
+              why: made.raw() == null ? "it is null" : errorsSaid(errs: rightSaid));
+    RenderBundleEncoder wrong = adopted.createRenderBundleEncoder(descriptor: adoptedBundle(label: "wrong"));
+    wrong.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+    RenderBundle unmade = give wrong.finish();
+    DeviceErrors wrongSaid = a.takeErrors();
+    t.verdict(name: "and one drawing with no pipeline is one validation error at its maker, not the end of the program",
+              why: holds(errs: wrongSaid, want: 1, kind: GpuErrorKind::Validation));
     AdapterInfo adoptedSaid = adopted.adapterInfo();
     AdapterInfo adoptedOwn = adapter.info();
     t.verdict(name: "an adopted device says the adapter it was adopted with (adapterInfo())",

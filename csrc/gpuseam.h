@@ -233,6 +233,31 @@ WGPUQuerySet gpuseam_create_query_set(WGPUDevice device, gpuseam_state *state, c
 WGPUComputePassEncoder gpuseam_begin_compute_pass(WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *descriptor);
 WGPURenderPassEncoder gpuseam_begin_render_pass(WGPUCommandEncoder encoder, const WGPURenderPassDescriptor *descriptor);
 
+// ---- render bundles ----
+
+// A render bundle encoder, natively with the trial that keeps a mistake in it from ending the program (gpuseam.c). `d`'s
+// label names both the encoder and its bundle; `has_depth` and `has_stencil` say which aspects its depth-stencil format
+// has. `refused`: the caller refused it already, and the encoder is invalid, unreported. What the device refuses is
+// reported to it as any error is, and leaves the encoder invalid. NULL only without memory, which every call below takes.
+typedef struct gpuseam_bundle gpuseam_bundle;
+gpuseam_bundle *gpuseam_bundle_begin(WGPUDevice device, gpuseam_state *state, const WGPURenderBundleEncoderDescriptor *d,
+                                     int32_t has_depth, int32_t has_stencil, int32_t refused);
+void gpuseam_bundle_set_pipeline(gpuseam_bundle *b, WGPURenderPipeline pipeline);
+void gpuseam_bundle_set_bind_group(gpuseam_bundle *b, uint32_t index, WGPUBindGroup group, size_t count, const uint32_t *offsets);
+void gpuseam_bundle_set_vertex_buffer(gpuseam_bundle *b, uint32_t slot, WGPUBuffer buffer, uint64_t offset, uint64_t size);
+void gpuseam_bundle_set_index_buffer(gpuseam_bundle *b, WGPUBuffer buffer, WGPUIndexFormat format, uint64_t offset, uint64_t size);
+void gpuseam_bundle_draw(gpuseam_bundle *b, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance);
+void gpuseam_bundle_draw_indexed(gpuseam_bundle *b, uint32_t indices, uint32_t instances, uint32_t first_index, int32_t base_vertex,
+                                 uint32_t first_instance);
+void gpuseam_bundle_draw_indirect(gpuseam_bundle *b, WGPUBuffer buffer, uint64_t offset);
+void gpuseam_bundle_draw_indexed_indirect(gpuseam_bundle *b, WGPUBuffer buffer, uint64_t offset);
+// A refusal in the package's words, reported at the finish as one inside a pass is.
+void gpuseam_bundle_refuse(gpuseam_bundle *b, const uint8_t *message, int32_t length);
+// The bundle, its errors reported here, and natively NULL where it was refused, since wgpu-native cannot make an invalid
+// one. The encoder is spent: only its drop is left.
+WGPURenderBundle gpuseam_bundle_finish(gpuseam_bundle *b);
+void gpuseam_bundle_drop(gpuseam_bundle *b);
+
 // ---- driving the callbacks ----
 
 // Natively, let `device` finish queued work and fire its callbacks (`wait`: block until the queue is empty). On the web

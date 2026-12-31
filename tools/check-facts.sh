@@ -92,6 +92,7 @@ plain lostfinish
 plain lostcreate
 plain unsubmittedkept
 plain rodepth
+plain bundlelast
 aborts abort-nohandler "a device with no uncaptured callback aborts on its first error" "wgpu uncaptured error"
 aborts abort-internal "pushing an Internal error scope aborts" "invalid error filter"
 aborts abort-emptypop "popping an error scope with none pushed aborts" 'called `Option::unwrap()` on a `None` value'
@@ -101,5 +102,8 @@ aborts abort-lostsubmit "an empty submit to a destroyed device aborts" "Parent d
 aborts abort-compilationinfo "asking a shader module for its compilation info aborts" "not implemented"
 aborts abort-pipelineasync "creating a render pipeline asynchronously aborts" "not implemented"
 aborts abort-computepipelineasync "creating a compute pipeline asynchronously aborts" "not implemented"
+aborts abort-bundleencoder "a render bundle encoder of nine colours aborts" "Error in wgpuDeviceCreateRenderBundleEncoder"
+aborts abort-bundlefinish "finishing a render bundle that draws with no pipeline aborts" "Error in wgpuRenderBundleEncoderFinish"
+aborts abort-bundlereleased "finishing a render bundle whose pipeline was released aborts" "does not exist"
 
 exit "$failed"

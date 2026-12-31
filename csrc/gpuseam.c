@@ -49,12 +49,24 @@ static int32_t copy_out(const char *src, int32_t length, uint8_t *dst, int32_t c
 // the web the lost callback holds it too, until it fires; natively it never fires (tests/facts, `noloss`).
 
 #define GPUSEAM_RING 64
+#define GPUSEAM_BUNDLE_COLORS 8   // wgpu's and WebGPU's most colour attachments a device offers here
+#define GPUSEAM_FORMATS_KEPT 8
 
 typedef struct {
     int32_t kind;    // GPUSEAM_KIND_*
     char *message;   // its own allocation, the message whole; NULL when it had none or could not be kept
     int32_t length;
 } gpuseam_report;
+
+// Natively, what a render bundle encoder is made for, as its trial is kept by (gpuseam_bundle).
+typedef struct {
+    WGPUTextureFormat colors[GPUSEAM_BUNDLE_COLORS];
+    uint32_t color_count;
+    WGPUTextureFormat depth_stencil;
+    uint32_t samples;
+    int32_t depth_kept;
+    int32_t stencil_kept;
+} gpuseam_formats;
 
 struct gpuseam_state {
     atomic_int holders;
@@ -75,6 +87,8 @@ struct gpuseam_state {
     int32_t compile_in_channel;         // natively, the jobs sent into its compile pool's channel and not yet taken
     struct gpuseam_pipeline_job *compile_overflow;        // and those waiting beside it, the oldest first
     struct gpuseam_pipeline_job *compile_overflow_tail;
+    gpuseam_formats taken[GPUSEAM_FORMATS_KEPT];   // natively, the formats a bundle encoder was last made for, taken
+    uint32_t taken_count;                          // how many were ever kept, the oldest written over
 };
 
 struct gpuseam_scope {
@@ -265,6 +279,11 @@ static _Thread_local gpuseam_report *t_observed;
 static _Thread_local gpuseam_state *t_probing;
 static _Thread_local gpuseam_report t_probe_said;
 
+// Natively, the device state this thread is trying a render bundle on, and the trial's first error: it is the trial's to
+// read, and reaches neither a scope nor the channel (trial_open).
+static _Thread_local gpuseam_state *t_trying;
+static _Thread_local gpuseam_report t_trial_said;
+
 // Natively an error goes to the innermost scope on its thread whose filter matches it: every error measured reaches the
 // callback inside the call that caused it, on the calling thread (tests/facts, `inthecall`). A scope keeps the first
 // and swallows the rest, as WebGPU's does. Past every scope, an error goes to the channel. On the web the browser's
@@ -273,6 +292,10 @@ static void on_uncaptured_error(WGPUDevice const *device, WGPUErrorType type, WG
     (void)device; (void)u2;
     gpuseam_state *s = (gpuseam_state *)u1;
 #ifndef __EMSCRIPTEN__
+    if (t_trying == s) {
+        if (t_trial_said.message == NULL) t_trial_said = report_of(kind_of(type), message);
+        return;
+    }
     if (t_probing == s && t_probe_said.message == NULL) t_probe_said = report_of(kind_of(type), message);
 #endif
     if (t_finishing == s) t_finish_failed = 1;
@@ -1393,6 +1416,425 @@ WGPURenderPassEncoder gpuseam_begin_render_pass(WGPUCommandEncoder encoder, cons
     }
 #endif
     return wgpuCommandEncoderBeginRenderPass(encoder, descriptor);
+}
+
+// ---- render bundles --------------------------------------------------------------------------------------------------
+
+// wgpu-native v29 ends the program on a render bundle it refuses, as its encoder is made and as it is finished
+// (tests/facts, `abort-bundleencoder` and `abort-bundlefinish`), where WebGPU reports a validation error. So natively a
+// bundle is tried out first (the owner, 2026-12-30; AGENTS.gpu.md item 23): each command is recorded in a render pass of
+// the bundle's formats as well, on textures of a texel, whose encoder is finished before the bundle is. A pass is held to
+// every rule a bundle is, and reports what it refuses. Only a bundle whose trial was taken is made.
+//
+// - The trial is never submitted, so nothing of it is drawn.
+// - It always ends in one mistake, an occlusion query ended that was never begun. wgpu reports a recording's first error
+//   alone, so that one says nothing before it was refused (the facts' `bundlelast`). It is there because wgpu-native
+//   keeps every command buffer released unsubmitted (its #638), and a refused one is kept without what it recorded:
+//   about 1 KB a trial, where a good one is kept whole, 470 KB on an NVIDIA GPU.
+// - The formats alone are tried as the encoder is made, where WebGPU reports what is wrong with them, and what was taken
+//   is remembered by the device's state.
+// - The bundle's encoder holds a native id for each thing it is given, not the thing, and ends the program where one is
+//   gone by its finish (`abort-bundlereleased`), so each is held here until then.
+//
+// All of it goes with wgpu-native on wgpu 31, whose bundles report to the device.
+struct gpuseam_bundle {
+    WGPUDevice device;                 // held
+    gpuseam_state *state;              // the device's, held
+    WGPURenderBundleEncoder encoder;   // natively NULL where the encoder was refused
+    char *label;
+    int32_t label_length;
+#ifndef __EMSCRIPTEN__
+    WGPUCommandEncoder trial;
+    WGPURenderPassEncoder pass;
+    WGPUTexture textures[GPUSEAM_BUNDLE_COLORS + 1];   // the last the depth-stencil attachment's
+    WGPUTextureView views[GPUSEAM_BUNDLE_COLORS + 1];
+    struct { void *handle; int32_t kind; } *held;
+    int32_t held_count;
+    int32_t held_room;
+    int32_t short_of_memory;           // something could not be held
+#endif
+};
+
+#ifndef __EMSCRIPTEN__
+enum { HELD_PIPELINE, HELD_BUFFER, HELD_GROUP };
+
+// The words of the one mistake every trial ends in, which the facts' `bundlelast` pins.
+#define TRIAL_LAST "Query was stopped while there was no active query"
+
+static void on_trial_popped(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *u1, void *u2) {
+    (void)status; (void)u1; (void)u2;
+    if (type != WGPUErrorType_NoError && t_trial_said.message == NULL) t_trial_said = report_of(kind_of(type), message);
+}
+
+// Between `trial_open` and `trial_close` what this thread's calls report on the device is the trial's, whose first error
+// `trial_close` answers, its `message` NULL for none. An adopted device's errors never reach the package's callback, so
+// there wgpu-native's own scopes catch them: they are the device's, not a thread's, so another thread's error in between
+// is taken for the trial's, and the bundle refused.
+static void trial_open(WGPUDevice device, gpuseam_state *state) {
+    memset(&t_trial_said, 0, sizeof t_trial_said);
+    if (gpuseam_state_watched(state)) {
+        t_trying = state;
+        return;
+    }
+    wgpuDevicePushErrorScope(device, WGPUErrorFilter_OutOfMemory);
+    wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+}
+
+static gpuseam_report trial_close(WGPUDevice device, gpuseam_state *state) {
+    if (gpuseam_state_watched(state)) {
+        t_trying = NULL;
+    } else {
+        for (int i = 0; i < 2; i++) {
+            WGPUPopErrorScopeCallbackInfo ci;
+            memset(&ci, 0, sizeof ci);
+            ci.mode = WGPUCallbackMode_AllowSpontaneous;
+            ci.callback = on_trial_popped;   // natively called inside the pop
+            wgpuDevicePopErrorScope(device, ci);
+        }
+    }
+    gpuseam_report said = t_trial_said;
+    memset(&t_trial_said, 0, sizeof t_trial_said);
+    return said;
+}
+
+// Whether the trial was taken: its error is the one mistake it ends in, which wgpu's words end with, so no label within
+// them can pass for it.
+static int trial_taken(const gpuseam_report *said) {
+    int32_t n = (int32_t)sizeof TRIAL_LAST - 1, end = said->length;
+    while (end > 0 && (said->message[end - 1] == '\n' || said->message[end - 1] == ' ')) end--;
+    return end >= n && memcmp(said->message + end - n, TRIAL_LAST, (size_t)n) == 0;
+}
+
+// The trial's pass ended by its one mistake and its encoder finished, both released.
+static void trial_finish(WGPUCommandEncoder encoder, WGPURenderPassEncoder pass) {
+    wgpuRenderPassEncoderEndOcclusionQuery(pass);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    wgpuCommandBufferRelease(wgpuCommandEncoderFinish(encoder, NULL));
+    wgpuCommandEncoderRelease(encoder);
+}
+
+// What the trial said, reported as the device's own error, `call` named where wgpu-native named the trial's.
+static void trial_report(gpuseam_bundle *b, const char *what, const char *call, const gpuseam_report *said) {
+    static const char nothing[] = "wgpu-native refused it without a word";
+    const char *words = said->message != NULL ? said->message : nothing;
+    int32_t length = said->message != NULL ? said->length : (int32_t)sizeof nothing - 1;
+    static const char named[] = "In wgpu";
+    int32_t from = length, to = length;   // the native call named, to be replaced
+    for (int32_t i = 0; i + (int32_t)sizeof named - 1 <= length; i++) {
+        if (memcmp(words + i, named, sizeof named - 1) != 0) continue;
+        from = i + 3;
+        to = from;
+        while (to < length && words[to] != '\n' && words[to] != ' ' && words[to] != ',') to++;
+        break;
+    }
+    size_t room = strlen(what) + (size_t)b->label_length + strlen(call) + (size_t)length + 8;
+    char *text = (char *)malloc(room);
+    if (text == NULL) {
+        gpuseam_refuse(b->device, (const uint8_t *)words, length);
+        return;
+    }
+    size_t n = 0;
+    memcpy(text + n, what, strlen(what)); n += strlen(what);
+    memcpy(text + n, " '", 2); n += 2;
+    if (b->label_length > 0) memcpy(text + n, b->label, (size_t)b->label_length);
+    n += (size_t)b->label_length;
+    memcpy(text + n, "': ", 3); n += 3;
+    memcpy(text + n, words, (size_t)from); n += (size_t)from;
+    if (from < length) { memcpy(text + n, call, strlen(call)); n += strlen(call); }
+    memcpy(text + n, words + to, (size_t)(length - to)); n += (size_t)(length - to);
+    gpuseam_refuse(b->device, (const uint8_t *)text, (int32_t)n);
+    free(text);
+}
+
+// A render pass on the trial's textures.
+static WGPURenderPassEncoder trial_pass(gpuseam_bundle *b, WGPUCommandEncoder encoder, const WGPURenderBundleEncoderDescriptor *d,
+                                        int32_t has_depth, int32_t has_stencil) {
+    WGPURenderPassColorAttachment colors[GPUSEAM_BUNDLE_COLORS + 1];
+    memset(colors, 0, sizeof colors);
+    size_t count = d->colorFormatCount;
+    if (count > GPUSEAM_BUNDLE_COLORS + 1) count = GPUSEAM_BUNDLE_COLORS + 1;   // one too many is refused as any more are
+    // wgpu 29 ends the program on a pass whose second colour, or a later one, is a depth or stencil texture: it adds up
+    // every colour's bytes before it looks at that one. Such a colour is tried alone, and refused as itself.
+    size_t from = 0;
+    for (size_t i = 0; i < count && i < GPUSEAM_BUNDLE_COLORS; i++) {
+        if (d->colorFormats[i] >= WGPUTextureFormat_Stencil8 && d->colorFormats[i] <= WGPUTextureFormat_Depth32FloatStencil8) {
+            from = i;
+            count = 1;
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        colors[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+        colors[i].view = from + i < GPUSEAM_BUNDLE_COLORS ? b->views[from + i] : b->views[0];
+        colors[i].loadOp = WGPULoadOp_Clear;
+        colors[i].storeOp = WGPUStoreOp_Discard;
+    }
+    WGPURenderPassDepthStencilAttachment ds;
+    memset(&ds, 0, sizeof ds);
+    ds.view = b->views[GPUSEAM_BUNDLE_COLORS];
+    if (has_depth) {
+        ds.depthReadOnly = d->depthReadOnly;
+        if (!d->depthReadOnly) {
+            ds.depthLoadOp = WGPULoadOp_Clear;
+            ds.depthStoreOp = WGPUStoreOp_Discard;
+        }
+    }
+    if (has_stencil) {
+        ds.stencilReadOnly = d->stencilReadOnly;
+        if (!d->stencilReadOnly) {
+            ds.stencilLoadOp = WGPULoadOp_Clear;
+            ds.stencilStoreOp = WGPUStoreOp_Discard;
+        }
+    }
+    WGPURenderPassDescriptor desc;
+    memset(&desc, 0, sizeof desc);
+    desc.label = d->label;
+    desc.colorAttachmentCount = count;
+    desc.colorAttachments = colors;
+    if (d->depthStencilFormat != WGPUTextureFormat_Undefined) desc.depthStencilAttachment = &ds;
+    return wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+}
+
+static void trial_texture(gpuseam_bundle *b, size_t at, WGPUTextureFormat format, uint32_t samples, WGPUTextureUsage more) {
+    if (format == WGPUTextureFormat_Undefined) return;
+    // a texel, or for a compressed format, which no attachment has, a size every block divides: it is refused as such
+    uint32_t side = format >= WGPUTextureFormat_BC1RGBAUnorm && format <= WGPUTextureFormat_ASTC12x12UnormSrgb ? 120 : 1;
+    WGPUTextureDescriptor d;
+    memset(&d, 0, sizeof d);
+    d.usage = WGPUTextureUsage_RenderAttachment | more;
+    d.dimension = WGPUTextureDimension_2D;
+    d.size.width = side;
+    d.size.height = side;
+    d.size.depthOrArrayLayers = 1;
+    d.format = format;
+    d.mipLevelCount = 1;
+    d.sampleCount = samples;
+    b->textures[at] = wgpuDeviceCreateTexture(b->device, &d);
+    b->views[at] = wgpuTextureCreateView(b->textures[at], NULL);
+}
+
+static gpuseam_formats formats_of(const WGPURenderBundleEncoderDescriptor *d) {
+    gpuseam_formats f;
+    memset(&f, 0, sizeof f);
+    f.color_count = (uint32_t)d->colorFormatCount;
+    for (size_t i = 0; i < d->colorFormatCount && i < GPUSEAM_BUNDLE_COLORS; i++) f.colors[i] = d->colorFormats[i];
+    f.depth_stencil = d->depthStencilFormat;
+    f.samples = d->sampleCount;
+    f.depth_kept = d->depthReadOnly != 0;
+    f.stencil_kept = d->stencilReadOnly != 0;
+    return f;
+}
+
+static int formats_taken(gpuseam_state *s, const gpuseam_formats *f) {
+    if (s == NULL) return 0;
+    state_lock(s);
+    uint32_t n = s->taken_count < GPUSEAM_FORMATS_KEPT ? s->taken_count : GPUSEAM_FORMATS_KEPT;
+    int found = 0;
+    for (uint32_t i = 0; i < n && !found; i++) found = memcmp(&s->taken[i], f, sizeof *f) == 0;
+    state_unlock(s);
+    return found;
+}
+
+static void formats_keep(gpuseam_state *s, const gpuseam_formats *f) {
+    if (s == NULL) return;
+    state_lock(s);
+    s->taken[s->taken_count % GPUSEAM_FORMATS_KEPT] = *f;
+    s->taken_count += 1;
+    if (s->taken_count == 2 * GPUSEAM_FORMATS_KEPT) s->taken_count = GPUSEAM_FORMATS_KEPT;   // the same place, never 0 again
+    state_unlock(s);
+}
+
+static void bundle_hold(gpuseam_bundle *b, void *handle, int32_t kind) {
+    if (b->held_count == b->held_room) {
+        int32_t room = b->held_room == 0 ? 16 : b->held_room * 2;
+        void *more = realloc(b->held, (size_t)room * sizeof *b->held);
+        if (more == NULL) {
+            b->short_of_memory = 1;
+            return;
+        }
+        b->held = more;
+        b->held_room = room;
+    }
+    if (kind == HELD_PIPELINE) wgpuRenderPipelineAddRef((WGPURenderPipeline)handle);
+    else if (kind == HELD_BUFFER) wgpuBufferAddRef((WGPUBuffer)handle);
+    else wgpuBindGroupAddRef((WGPUBindGroup)handle);
+    b->held[b->held_count].handle = handle;
+    b->held[b->held_count].kind = kind;
+    b->held_count += 1;
+}
+
+static void bundle_trial_drop(gpuseam_bundle *b) {
+    if (b->pass != NULL) wgpuRenderPassEncoderRelease(b->pass);
+    if (b->trial != NULL) wgpuCommandEncoderRelease(b->trial);
+    b->pass = NULL;
+    b->trial = NULL;
+    for (int i = 0; i <= GPUSEAM_BUNDLE_COLORS; i++) {
+        if (b->views[i] != NULL) wgpuTextureViewRelease(b->views[i]);
+        if (b->textures[i] != NULL) wgpuTextureRelease(b->textures[i]);
+        b->views[i] = NULL;
+        b->textures[i] = NULL;
+    }
+    for (int32_t i = 0; i < b->held_count; i++) {
+        if (b->held[i].kind == HELD_PIPELINE) wgpuRenderPipelineRelease((WGPURenderPipeline)b->held[i].handle);
+        else if (b->held[i].kind == HELD_BUFFER) wgpuBufferRelease((WGPUBuffer)b->held[i].handle);
+        else wgpuBindGroupRelease((WGPUBindGroup)b->held[i].handle);
+    }
+    b->held_count = 0;
+}
+
+static void bundle_try_formats(gpuseam_bundle *b, gpuseam_state *state, const WGPURenderBundleEncoderDescriptor *d,
+                               int32_t has_depth, int32_t has_stencil) {
+    gpuseam_formats formats = formats_of(d);
+    int known = formats_taken(state, &formats);
+    trial_open(b->device, state);
+    for (size_t i = 0; i < d->colorFormatCount && i < GPUSEAM_BUNDLE_COLORS; i++) {
+        trial_texture(b, i, d->colorFormats[i], d->sampleCount, WGPUTextureUsage_None);
+    }
+    // made with TextureBinding too: on Direct3D 12 wgpu before 30 loses the device in a pass that holds a depth texture
+    // read-only made without it (AGENTS.gpu.md item 13)
+    trial_texture(b, GPUSEAM_BUNDLE_COLORS, d->depthStencilFormat, d->sampleCount, WGPUTextureUsage_TextureBinding);
+    if (!known) {
+        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(b->device, NULL);
+        trial_finish(encoder, trial_pass(b, encoder, d, has_depth, has_stencil));
+    }
+    b->trial = wgpuDeviceCreateCommandEncoder(b->device, NULL);
+    b->pass = trial_pass(b, b->trial, d, has_depth, has_stencil);
+    gpuseam_report said = trial_close(b->device, state);
+    if (known ? said.message == NULL : trial_taken(&said)) {
+        if (!known) formats_keep(state, &formats);
+        b->encoder = wgpuDeviceCreateRenderBundleEncoder(b->device, d);
+    } else {
+        trial_report(b, "the render bundle encoder", "wgpuDeviceCreateRenderBundleEncoder", &said);
+        bundle_trial_drop(b);
+    }
+    free(said.message);
+}
+#endif
+
+gpuseam_bundle *gpuseam_bundle_begin(WGPUDevice device, gpuseam_state *state, const WGPURenderBundleEncoderDescriptor *d,
+                                     int32_t has_depth, int32_t has_stencil, int32_t refused) {
+    gpuseam_bundle *b = (gpuseam_bundle *)calloc(1, sizeof *b);
+    if (b == NULL) return NULL;
+    wgpuDeviceAddRef(device);
+    b->device = device;
+    gpuseam_state_hold(state);
+    b->state = state;
+    if (d->label.length > 0 && (b->label = (char *)malloc(d->label.length)) != NULL) {
+        memcpy(b->label, d->label.data, d->label.length);
+        b->label_length = (int32_t)d->label.length;
+    }
+#ifdef __EMSCRIPTEN__
+    (void)has_depth; (void)has_stencil;
+    if (refused) gpuseam_quiet_begin(device);
+    b->encoder = wgpuDeviceCreateRenderBundleEncoder(device, d);
+    if (refused) gpuseam_quiet_end(device);
+#else
+    if (!refused) bundle_try_formats(b, state, d, has_depth, has_stencil);
+#endif
+    return b;
+}
+
+// Each command natively goes to the trial's pass and to the bundle's encoder, what it names held until the finish.
+#ifdef __EMSCRIPTEN__
+#define BUNDLE_CALL(b, in_pass, in_bundle, ...) do { if ((b) != NULL) in_bundle((b)->encoder, __VA_ARGS__); } while (0)
+#define BUNDLE_HOLD(b, handle, kind) do { } while (0)
+#else
+#define BUNDLE_CALL(b, in_pass, in_bundle, ...) do { \
+        if ((b) != NULL && (b)->encoder != NULL) { \
+            in_pass((b)->pass, __VA_ARGS__); \
+            in_bundle((b)->encoder, __VA_ARGS__); \
+        } \
+    } while (0)
+#define BUNDLE_HOLD(b, handle, kind) do { if ((b) != NULL && (b)->encoder != NULL) bundle_hold(b, handle, kind); } while (0)
+#endif
+
+void gpuseam_bundle_set_pipeline(gpuseam_bundle *b, WGPURenderPipeline pipeline) {
+    BUNDLE_HOLD(b, pipeline, HELD_PIPELINE);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderSetPipeline, wgpuRenderBundleEncoderSetPipeline, pipeline);
+}
+void gpuseam_bundle_set_bind_group(gpuseam_bundle *b, uint32_t index, WGPUBindGroup group, size_t count, const uint32_t *offsets) {
+    BUNDLE_HOLD(b, group, HELD_GROUP);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderSetBindGroup, wgpuRenderBundleEncoderSetBindGroup, index, group, count, offsets);
+}
+void gpuseam_bundle_set_vertex_buffer(gpuseam_bundle *b, uint32_t slot, WGPUBuffer buffer, uint64_t offset, uint64_t size) {
+    BUNDLE_HOLD(b, buffer, HELD_BUFFER);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderSetVertexBuffer, wgpuRenderBundleEncoderSetVertexBuffer, slot, buffer, offset, size);
+}
+void gpuseam_bundle_set_index_buffer(gpuseam_bundle *b, WGPUBuffer buffer, WGPUIndexFormat format, uint64_t offset, uint64_t size) {
+    BUNDLE_HOLD(b, buffer, HELD_BUFFER);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderSetIndexBuffer, wgpuRenderBundleEncoderSetIndexBuffer, buffer, format, offset, size);
+}
+void gpuseam_bundle_draw(gpuseam_bundle *b, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) {
+    BUNDLE_CALL(b, wgpuRenderPassEncoderDraw, wgpuRenderBundleEncoderDraw, vertices, instances, first_vertex, first_instance);
+}
+void gpuseam_bundle_draw_indexed(gpuseam_bundle *b, uint32_t indices, uint32_t instances, uint32_t first_index, int32_t base_vertex,
+                                 uint32_t first_instance) {
+    BUNDLE_CALL(b, wgpuRenderPassEncoderDrawIndexed, wgpuRenderBundleEncoderDrawIndexed, indices, instances, first_index, base_vertex, first_instance);
+}
+void gpuseam_bundle_draw_indirect(gpuseam_bundle *b, WGPUBuffer buffer, uint64_t offset) {
+    BUNDLE_HOLD(b, buffer, HELD_BUFFER);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderDrawIndirect, wgpuRenderBundleEncoderDrawIndirect, buffer, offset);
+}
+void gpuseam_bundle_draw_indexed_indirect(gpuseam_bundle *b, WGPUBuffer buffer, uint64_t offset) {
+    BUNDLE_HOLD(b, buffer, HELD_BUFFER);
+    BUNDLE_CALL(b, wgpuRenderPassEncoderDrawIndexedIndirect, wgpuRenderBundleEncoderDrawIndexedIndirect, buffer, offset);
+}
+
+void gpuseam_bundle_refuse(gpuseam_bundle *b, const uint8_t *message, int32_t length) {
+    if (b == NULL) return;
+    // as inside a pass (gpuseam_refuse_in_pass)
+    WGPUBuffer carrier = carrier_of(b->device, message, length, WGPUBufferUsage_CopyDst);
+    if (carrier == NULL) return;
+    gpuseam_bundle_set_vertex_buffer(b, 0, carrier, 0, WGPU_WHOLE_SIZE);
+    wgpuBufferRelease(carrier);
+}
+
+WGPURenderBundle gpuseam_bundle_finish(gpuseam_bundle *b) {
+    if (b == NULL) return NULL;
+    WGPURenderBundleDescriptor d;
+    memset(&d, 0, sizeof d);
+    d.label.data = b->label;
+    d.label.length = (size_t)b->label_length;
+#ifdef __EMSCRIPTEN__
+    return wgpuRenderBundleEncoderFinish(b->encoder, &d);
+#else
+    if (b->encoder == NULL) {
+        static char invalid[] = "it is invalid, so WebGPU refuses its finish";
+        gpuseam_report said = { GPUSEAM_KIND_VALIDATION, invalid, (int32_t)sizeof invalid - 1 };
+        trial_report(b, "the render bundle encoder", "", &said);
+        return NULL;
+    }
+    trial_open(b->device, b->state);
+    trial_finish(b->trial, b->pass);
+    b->trial = NULL;
+    b->pass = NULL;
+    gpuseam_report said = trial_close(b->device, b->state);
+    WGPURenderBundle made = NULL;
+    if (b->short_of_memory) {
+        static char full[] = "there is no memory to hold what it was given";
+        gpuseam_report unheld = { GPUSEAM_KIND_VALIDATION, full, (int32_t)sizeof full - 1 };
+        trial_report(b, "the render bundle", "", &unheld);
+    } else if (trial_taken(&said)) {
+        made = wgpuRenderBundleEncoderFinish(b->encoder, &d);
+    } else {
+        trial_report(b, "the render bundle", "wgpuRenderBundleEncoderFinish", &said);
+    }
+    free(said.message);
+    return made;
+#endif
+}
+
+void gpuseam_bundle_drop(gpuseam_bundle *b) {
+    if (b == NULL) return;
+#ifndef __EMSCRIPTEN__
+    bundle_trial_drop(b);
+    free(b->held);
+#endif
+    if (b->encoder != NULL) wgpuRenderBundleEncoderRelease(b->encoder);
+    wgpuDeviceRelease(b->device);
+    gpuseam_state_release(b->state);
+    free(b->label);
+    free(b);
 }
 
 // ---- driving the callbacks -------------------------------------------------------------------------------------------

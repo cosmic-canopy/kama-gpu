@@ -5,10 +5,10 @@ tested. What comes next is [ROADMAP.md](ROADMAP.md), why the package departs fro
 [AGENTS.gpu.md](AGENTS.gpu.md), which of webgpu.h's functions it calls is [COVERAGE.md](COVERAGE.md), and its history
 is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (0.1.1, kama 0.9.1126): the render pipeline set, and compute pipelines and passes, offscreen and
-on a surface on an `@kama/window` window. Natively on wgpu-native v29.0.1.1: on Windows, over Vulkan or Direct3D 12,
+**Where it stands** (0.2.0, kama 0.9.1126): the render pipeline set, compute pipelines and passes, queries and
+timestamps, indirect draws and dispatches, and render bundles, offscreen and on a surface on an `@kama/window` window. Natively on wgpu-native v29.0.1.1: on Windows, over Vulkan or Direct3D 12,
 with a surface; on Linux and macOS offscreen, a surface refused there in its words until GPU-11. On the web through
-emscripten's emdawnwebgpu, in headless Edge, Chrome for Testing and Firefox on a canvas. It calls 106 of webgpu.h's
+emscripten's emdawnwebgpu, in headless Edge, Chrome for Testing and Firefox on a canvas. It calls 133 of webgpu.h's
 207 functions.
 
 ## Using it
@@ -644,6 +644,46 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     short, a region past the texture, a texture without `CopyDst`, multisampled or of a depth format, a mip level or an
     aspect it lacks, an invalid texture. An offset past 2^53 - 1 is clamped, where a browser would throw.
 
+## Render bundles
+
+Draws recorded once and executed in any number of passes (WebGPU's `GPURenderBundle`; AGENTS.gpu.md item 23).
+
+```
+RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+d.color(format: TextureFormat::RGBA8Unorm);
+RenderBundleEncoder still = device.createRenderBundleEncoder(descriptor: give d);
+still.setPipeline(pipeline: lit);
+still.draw(vertexCount: 36, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+bundles.add(item: give still.finish());
+pass.executeBundles(bundles: bundles);
+```
+
+- **`device.createRenderBundleEncoder(descriptor:) -> RenderBundleEncoder`,** from `RenderBundleEncoderDescriptor.make()`,
+  which says what passes the bundle is for: `color(format:)` for each colour attachment in order, `emptyColor()` for one
+  left empty, `depthStencil(format:)`, and `sampleCount(count:)`, 1 by default. `depthReadOnly(on:)` and
+  `stencilReadOnly(on:)` say no pipeline in it writes that aspect, which a pass holding it read-only needs. `label(text:)`
+  names the encoder and its bundle. Formats WebGPU refuses are a validation error as the encoder is made, and one whose
+  feature the device was not given is refused in the package's words, where a browser throws.
+- **The encoder has a pass's setting and drawing calls,** by the same names and with the same clamps: `setPipeline`,
+  `setBindGroup`, `setBindGroupWithOffsets`, `setVertexBuffer`, `setIndexBuffer`, `draw`, `drawIndexed`, `drawIndirect` and
+  `drawIndexedIndirect`. The viewport, the scissor, the blend constant, the stencil reference and occlusion queries are the
+  pass's, and a bundle's draws take them from it.
+- **`encoder.finish() -> RenderBundle`** consumes the encoder. What WebGPU refuses of the recording is one validation error
+  here, and the bundle is invalid. A `RenderBundle` is a copy-is-`AddRef` resource holding all it draws with. Natively
+  `raw()` is null for an invalid one, and `adopt(raw:, depthReadOnly:, stencilReadOnly:)` takes what the handle does not
+  tell. The encoder has neither.
+- **`pass.executeBundles(bundles:)`** takes a `DynamicArray<RenderBundle>` and draws each in order, one as often as it is
+  named. The pass has no pipeline, group or buffer set after it, as WebGPU has it. A bundle made for other formats or
+  another sample count than the pass's, one not made to hold what the pass holds read-only, and an invalid one are each a
+  validation error at the pass's encoder's `finish()`.
+- **Making a bundle costs more natively than in a browser.** wgpu-native v29 ends the program on a bundle it refuses, so
+  the package records the same commands in a render pass that is never submitted, and makes the bundle only when wgpu
+  takes that. Beside an RTX 4090 a bundle of ten draws takes 0.02 ms where it would take 0.001, and one of 20,000 draws 1.4
+  where it would take 0.74. Each bundle made keeps about 1 KB until the program ends (wgpu-native's #638). Executing one costs
+  nothing more. So a program makes a bundle when what it draws changes, never each frame.
+- **In Firefox 160 a bundle cannot be executed in a pass holding depth or stencil read-only:** it drops both flags (its bug
+  2093100), so the pass's encoder is refused at its `finish()`. A program records those draws on the pass itself there.
+
 ## Queries
 
 A set of queries is written by a pass, resolved into a buffer by its encoder, and read as any buffer is (WebGPU's
@@ -763,8 +803,9 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
 `tools/test.sh` is the gate. It runs:
 - `tools/check-bindings.sh`: the bindings, `TextureFormat` and `COVERAGE.md` against what the headers and the safe API
   make, the coverage rules on their fixture, and the constants;
-- `tools/check-facts.sh`: what wgpu-native does that the seam is built on, 41 facts, natively, its asynchronous
-  render and compute pipeline calls' aborts and its taking a colour target the fragment stage never writes among them;
+- `tools/check-facts.sh`: what wgpu-native does that the seam is built on, 46 facts, natively, its asynchronous
+  render and compute pipeline calls' aborts, its aborts on a render bundle it refuses, and its taking a colour target the
+  fragment stage never writes among them;
 - `kama check` on the package and its tests;
 - `tests/`, one program run as a `std::app` `App`, a step a tick: 378 cases natively with a display, debug and release.
   Among them the compute cases (`tests/src/compute.kama`): `@kama/graphics`' scatter first, records written at the
@@ -802,8 +843,9 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   Chrome as installed and the pinned Firefox 160, each with the printErrors check and the read back's line. Firefox's run holds each of its differences, so the day one goes, its run fails:
   `maxImmediateSize` to 0 (`--no-immediates`); a WGSL warning to no message (`--no-shader-warnings`); a buffer of
   2^53 - 256 bytes to an out-of-memory error, which is how Firefox reports it (`--huge-buffer-out-of-memory`); a render
-  pass error to not naming the pass, as wgpu's never do (`--unnamed-pass-errors`); and a depth slice of 2^32 - 2 on a 2D
-  view to being taken (`--unchecked-depth-slice`). All three also run under `kama run` in the pinned Chrome for Testing,
+  pass error to not naming the pass, as wgpu's never do (`--unnamed-pass-errors`); a depth slice of 2^32 - 2 on a 2D
+  view to being taken (`--unchecked-depth-slice`); and a render bundle's read-only flags to being dropped, and a sample
+  count of 16 for one to being taken (`--unchecked-bundles`). All three also run under `kama run` in the pinned Chrome for Testing,
   started as `tools/browsers.mjs` says, with the flags that offer WebGPU SwiftShader, so it runs the fallback adapter's
   cases; Edge and an installed Chrome run on their real GPU as a player's do, and hold that none is offered
   (`--no-fallback-adapter`). `--adapter-optional`, which turns a missing adapter into a named skip, is passed by no leg;

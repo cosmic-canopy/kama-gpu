@@ -160,11 +160,12 @@ surfaceRefused() {
     fi
 }
 # What a browser's leg differs in, one flag a line, the tests' arguments after `--`, by what the browser is
-# (tools/browsers.mjs kind). Firefox differs from Dawn in five ways its run passes: it has no immediates, so
+# (tools/browsers.mjs kind). Firefox differs from Dawn in six ways its run passes: it has no immediates, so
 # maxImmediateSize is held to 0 (--no-immediates); its WGSL compiler is naga, which gives no warnings
 # (--no-shader-warnings); a buffer of 2^53 - 256 bytes is an OutOfMemory error there (--huge-buffer-out-of-memory); its
-# render pass errors never name the pass (--unnamed-pass-errors); and it takes a depth slice of 2^32 - 2 on a 2D view
-# (--unchecked-depth-slice). Its fallback adapter is WARP, Direct3D 12's, on Windows and Mesa's lavapipe, Vulkan's,
+# render pass errors never name the pass (--unnamed-pass-errors); it takes a depth slice of 2^32 - 2 on a 2D view
+# (--unchecked-depth-slice); and it drops a render bundle's read-only flags and takes any sample count of one
+# (--unchecked-bundles). Its fallback adapter is WARP, Direct3D 12's, on Windows and Mesa's lavapipe, Vulkan's,
 # on Linux (kyoten's rendering.md § Decided, 2026-12-13, the Linux box), so on macOS alone it offers none
 # (--no-fallback-adapter), as natively there. The pinned Chrome for Testing runs every case; Edge and an installed
 # Chrome run on their own GPU and offer no fallback adapter.
@@ -172,7 +173,7 @@ legDifferences() {
     case "$1" in
         firefox)
             printf '%s\n' --no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors \
-                --unchecked-depth-slice
+                --unchecked-depth-slice --unchecked-bundles
             if [ "$onDarwin" = 1 ]; then echo --no-fallback-adapter; fi ;;
         chrome-for-testing) ;;
         *) echo --no-fallback-adapter ;;
@@ -356,7 +357,7 @@ esac
 # Windows and Mesa's lavapipe on Linux (measured on kyoten's Linux box: with NVIDIA's Vulkan driver alone it offers no
 # fallback adapter, and with lavapipe's alone it offers lavapipe), and on macOS it offers none, as Metal offers none
 # natively (measured on macOS's runner: requestAdapter answers null).
-firefoxSays="--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice"
+firefoxSays="--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice --unchecked-bundles"
 gateCase "on Windows, Firefox's leg runs the fallback cases, on WARP" "$firefoxSays" \
     "$(onWin32=1; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
 gateCase "on Linux, Firefox's leg runs the fallback cases, on lavapipe" "$firefoxSays" \

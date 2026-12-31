@@ -21,6 +21,7 @@ int64_t gputests_heap_in_use(void);
 // `hub.commandBuffers.numKeptFromUser`): one finished and released unsubmitted stays there for good (wgpu-native #638,
 // GPU-19). -1 on the web, which has no such registry.
 int64_t gputests_command_buffers_kept(void *instance);
+int64_t gputests_objects_kept(void *instance);   // every other kind of the same registry's
 
 // The process's private bytes as the system counts them (Windows' PrivateUsage, Linux's resident set, macOS's physical
 // footprint): what a leak grows. -1 on the web.

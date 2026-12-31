@@ -5,7 +5,7 @@
 // package also holds needs an `AddRef` the same way.
 
 export { addDeviceRef, addSurfaceRef, addViewRef, statesAlive, windowRecords, minimise, heapInUse, compileWorkersAlive,
-          pipelinesAlive, compilePause, destroyDevice, commandBuffersKept, privateBytes, openGlAdapters, hardwareAdapters,
+          pipelinesAlive, compilePause, destroyDevice, commandBuffersKept, objectsKept, privateBytes, openGlAdapters, hardwareAdapters,
           wgpuNativeMajor, madeUsage, timestampPeriod };
 
 extern "gpuseam.h";
@@ -15,6 +15,7 @@ extern "gputests.h";
 extern fn int32 gputests_minimise(UnsafePtr hwnd, int32 minimised);
 extern fn int64 gputests_heap_in_use();
 extern fn int64 gputests_command_buffers_kept(UnsafePtr instance);
+extern fn int64 gputests_objects_kept(UnsafePtr instance);
 extern fn int64 gputests_private_bytes();
 extern fn int32 gputests_opengl_adapters(UnsafePtr instance);
 extern fn int32 gputests_hardware_adapters(UnsafePtr instance);
@@ -46,6 +47,8 @@ unsafe fn int64 heapInUse() { return gputests_heap_in_use(); }
 // Natively, the command buffers wgpu-native's registry keeps for `instance`'s programs: one finished and released
 // unsubmitted stays there for good (wgpu-native #638, GPU-19). -1 on the web.
 unsafe fn int64 commandBuffersKept(UnsafePtr instance) { return gputests_command_buffers_kept(instance: instance); }
+// The pipelines, buffers, textures, groups, bundles and the rest of it, but command buffers; -1 on the web.
+unsafe fn int64 objectsKept(UnsafePtr instance) { return gputests_objects_kept(instance: instance); }
 // The process's private bytes as the system counts them, what a leak grows (-1 on the web).
 unsafe fn int64 privateBytes() { return gputests_private_bytes(); }
 // Natively, the adapters `instance` offers on wgpu-native's OpenGL backend (-1 on the web).

@@ -2068,6 +2068,48 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **The cases** (`tests/src/indirect.kama`): 25 natively. The first is the shape `@kama/graphics` culls with, a
       compute pass counting instances and the draw after it reading them. **Mutations: 14 of 14 caught** (`m7.py`), 11
       natively and 3 in Firefox.
+23. **Built on 2026-12-30: render bundles (GPU-7's second part)** (kama 0.9.1126). Its one question, what becomes natively
+    of a bundle WebGPU refuses, was the owner's: "Try it out first".
+    - **Measured before building** (kyoten's `.scratch/gpu67/trial.c`, 57 cases, each bare and tried out first, a process
+      each, on an RTX 4090 and on llvmpipe): **38 of the 57 end a native program,** as the encoder is made or as it is
+      finished, since wgpu-native v29 hands neither error to the device. Nine more are taken without a word where WebGPU
+      refuses them: eight sets of formats, and an indirect draw past its buffer's end. Ten are right, and taken. In a
+      pass 41 of the 47 are a validation error. The other six end the program there too, or say nothing, and the package
+      does not let them happen: three things released before the finish, which it holds; two buffers destroyed, for which it
+      has no call; and an indirect offset near 2^64, which it clamps.
+    - **So natively a bundle is tried out first** (`csrc/gpuseam.c`, § render bundles). Each command is recorded in a pass of
+      the bundle's formats too, on textures of a texel, never submitted, and the bundle is made only if the pass was taken.
+      What the pass refused is reported as the bundle's own error, with the bundle's label.
+      - **Every trial ends in one deliberate mistake,** an occlusion query ended that was never begun. wgpu reports a
+        recording's first error alone, so that one, by its words, means nothing before it was refused. It is there because
+        wgpu-native keeps each command buffer released unsubmitted for good (its #638), a good one with all it recorded: 455
+        KB a bundle on the 4090, and a refused one about 1.
+      - **The formats are tried as the encoder is made,** where WebGPU reports them, and the last eight taken are remembered
+        for each device, so a program making many bundles of one kind tries them once.
+      - **What a bundle's encoder is given is held until its finish:** wgpu-native's encoder keeps ids, not references, and
+        ends the program where one was released first.
+      - **An adopted device's errors never reach the package's callback,** so there wgpu-native's own scopes catch the
+        trial's. They are the device's, not a thread's: another thread's error in between refuses the bundle.
+      - **A depth format among the colours is tried alone.** As a pass's second colour or a later one it ends the program:
+        wgpu 29 adds up every colour's bytes before it looks at that one (`command/render.rs`).
+    - **Set aside, with the owner:** the package recording a bundle's commands itself and replaying them in each pass, which
+      loses what a bundle is for; the package checking some 25 rules itself, each a second place to be wrong; and waiting for
+      wgpu 31, which reports both errors to the device, and which wgpu-native's PR #659, opened this day, moves to.
+    - **A bundle's draws tested stencil against 0,** natively and in Firefox: wgpu gives the GPU the pass's reference as a
+      pipeline that reads it is set in the pass, and not in a bundle, in wgpu 31 too (Firefox's bug 2101429). So a bundle
+      remembers the first such pipeline it sets, and `executeBundles` sets it in the pass before the bundles. A bundle leaves
+      its pass no pipeline, so nothing else sees it. One adopted has none remembered, so its draws read 0 there.
+    - **Firefox 160 drops `depthReadOnly` and `stencilReadOnly`** (its bug 2093100): no bundle may be executed in a pass
+      holding either, and a pipeline writing them is taken. It takes a sample count of 16 as well. Its leg holds all three
+      (`--unchecked-bundles`), so the day they go it fails.
+    - **An encoder WebGPU refused as it was made** is refused again at its finish, natively and in Chrome, two errors.
+      Firefox says one for each call on it too.
+    - **On Direct3D 12 below wgpu 30** a pass the package holds read-only (item 13) refuses a bundle not made to hold the
+      same aspects itself. That was not run here: CI's Windows leg runs its two cases, on WARP.
+    - **The cases** (`tests/src/bundles.kama`): 63 natively, and two more in `tests/src/main.kama` on an adopted device.
+      **Mutations: 56 of 57 caught** (`m8.py`), 5 of them in the browsers. The one left is equivalent: the sample count left
+      out of what is remembered, since a count WebGPU refuses already fails as the trial's texture is made. Nine others
+      were first not caught, and each has a case now.
 
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it

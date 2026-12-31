@@ -26,17 +26,15 @@ sections in the order `@kama/graphics` pulls them.
 The render pipeline set and the fallback adapter are built ([SPEC.md](SPEC.md); the git log has how), and
 `@kama/graphics`' GFX-1, the lit cube, is under way: `writeTexture` came forward from GPU-8 for its first texture
 ([AGENTS.gpu.md](AGENTS.gpu.md) item 14), DXC natively on Windows was filed and built for its tone-mapping goldens
-(item 16), and the lost-device check that kept memory at every submit natively was fixed (item 18). Compute comes
-next, at kyoten's owner's word (2026-11-27): `@kama/graphics`' engine surface, its GFX-21, uploads an engine's changed
-records through a compute scatter. GPU-6 and GPU-7 come next, in one release (kyoten's owner, 2026-12-30): its GFX-2
-culls a scene in compute, on indirect draws, once a pass's GPU time can be read. The next row below that it pulls moves
-up here when it does.
+(item 16), and the lost-device check that kept memory at every submit natively was fixed (item 18). Compute came
+next, at kyoten's owner's word (2026-11-27), for `@kama/graphics`' engine surface, its GFX-21, which uploads an engine's
+changed records through a compute scatter; its last part is still to build. Queries, timestamps, indirect draws and
+render bundles are built, for its GFX-2, which culls a scene in compute ([AGENTS.gpu.md](AGENTS.gpu.md) items 21 to 23).
+The next row below that it pulls moves up here when it does.
 
 | id | item | why |
 |---|---|---|
 | GPU-5 | **Compute**: compute pipelines and passes, storage buffers and storage textures | [detail](ROADMAP_DETAIL.md#compute) |
-| GPU-6 | *Claimed: the Linux box, 2026-12-30.* **Queries and timestamps**: query sets, occlusion queries, timestamps and their resolve | [detail](ROADMAP_DETAIL.md#queries) |
-| GPU-7 | *Claimed: the Linux box, 2026-12-30.* **Indirect draws and dispatches, and render bundles** | [detail](ROADMAP_DETAIL.md#indirect) |
 
 ## LATER: the rest of webgpu.h before 1.0
 

@@ -664,6 +664,95 @@ static void read_only_depth(void) {
          g_b.count > 0 ? g_words : "the device was lost");
 }
 
+// ---- render bundles (GPU-7) -----------------------------------------------------------------------------------------
+
+static WGPURenderPipeline bundle_pipeline(WGPUDevice d) {
+    WGPUShaderModule m = wgsl_module(d,
+        "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i), 0.0, 0.0, 1.0); }\n"
+        "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }\n", "bundled");
+    WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
+    ct.format = WGPUTextureFormat_RGBA8Unorm;
+    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+    fs.module = m; fs.entryPoint.data = "fs"; fs.entryPoint.length = 2; fs.targetCount = 1; fs.targets = &ct;
+    WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pd.vertex.module = m; pd.vertex.entryPoint.data = "vs"; pd.vertex.entryPoint.length = 2;
+    pd.fragment = &fs;
+    WGPURenderPipeline p = wgpuDeviceCreateRenderPipeline(d, &pd);
+    wgpuShaderModuleRelease(m);
+    return p;
+}
+
+static WGPURenderBundleEncoder bundle_encoder(WGPUDevice d, size_t colors) {
+    WGPUTextureFormat formats[9];
+    for (int i = 0; i < 9; i++) formats[i] = WGPUTextureFormat_RGBA8Unorm;
+    WGPURenderBundleEncoderDescriptor bd;
+    memset(&bd, 0, sizeof bd);
+    bd.colorFormatCount = colors;
+    bd.colorFormats = formats;
+    bd.sampleCount = 1;
+    return wgpuDeviceCreateRenderBundleEncoder(d, &bd);
+}
+
+// Why the seam tries a bundle out in a render pass first: wgpu-native ends the process on one it refuses, where every
+// other object's refusal reaches the device's callback. The day either holds no more (its wgpu 31), the trial can go.
+static void abort_bundle_encoder(void) {
+    bundle_encoder(device_for(&g_a, 1), 9);
+    did_not_abort("a render bundle encoder of nine colours aborts");
+}
+static void abort_bundle_finish(void) {
+    WGPURenderBundleEncoder e = bundle_encoder(device_for(&g_a, 1), 1);
+    wgpuRenderBundleEncoderDraw(e, 3, 1, 0, 0);
+    wgpuRenderBundleEncoderFinish(e, NULL);
+    did_not_abort("finishing a render bundle that draws with no pipeline aborts");
+}
+
+// Why the seam holds what a bundle's encoder is given until it is finished.
+static void abort_bundle_released(void) {
+    WGPUDevice d = device_for(&g_a, 1);
+    WGPURenderPipeline p = bundle_pipeline(d);
+    WGPURenderBundleEncoder e = bundle_encoder(d, 1);
+    wgpuRenderBundleEncoderSetPipeline(e, p);
+    wgpuRenderPipelineRelease(p);
+    wgpuRenderBundleEncoderDraw(e, 3, 1, 0, 0);
+    wgpuRenderBundleEncoderFinish(e, NULL);
+    did_not_abort("finishing a render bundle whose pipeline was released aborts");
+}
+
+// The one mistake each trial ends in, an occlusion query ended that was never begun. Its words end the error it makes
+// (the seam's TRIAL_LAST), and any mistake before it is the one reported instead.
+static void bundle_last(void) {
+    static const char last[] = "Query was stopped while there was no active query";
+    WGPUDevice d = device_for(&g_a, 1);
+    WGPURenderPipeline pipe = bundle_pipeline(d);
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.size.width = 1; td.size.height = 1; td.size.depthOrArrayLayers = 1;
+    td.format = WGPUTextureFormat_RGBA8Unorm; td.usage = WGPUTextureUsage_RenderAttachment;
+    WGPUTexture t = wgpuDeviceCreateTexture(d, &td);
+    WGPUTextureView v = wgpuTextureCreateView(t, NULL);
+    for (int good = 1; good >= 0; good--) {
+        WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(d, NULL);
+        WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        ca.view = v; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Discard;
+        WGPURenderPassDescriptor rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        rp.colorAttachmentCount = 1; rp.colorAttachments = &ca;
+        WGPURenderPassEncoder p = wgpuCommandEncoderBeginRenderPass(e, &rp);
+        if (good) wgpuRenderPassEncoderSetPipeline(p, pipe);
+        wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);
+        wgpuRenderPassEncoderEndOcclusionQuery(p);
+        wgpuRenderPassEncoderEnd(p);
+        wgpuRenderPassEncoderRelease(p);
+        int before = g_a.count;
+        wgpuCommandBufferRelease(wgpuCommandEncoderFinish(e, NULL));
+        wgpuCommandEncoderRelease(e);
+        size_t n = strlen(g_words);
+        while (n > 0 && (g_words[n - 1] == '\n' || g_words[n - 1] == ' ')) n--;
+        int ends = n >= sizeof last - 1 && memcmp(g_words + n - (sizeof last - 1), last, sizeof last - 1) == 0;
+        if (good) fact(g_a.count == before + 1 && ends, "a pass right but for an occlusion query ended unbegun is one error ending in the words the seam looks for", g_words);
+        else fact(g_a.count == before + 1 && strstr(g_words, last) == NULL && strstr(g_words, "pipeline must be set") != NULL,
+                  "and one with a mistake before it is one error, of that mistake alone", g_words);
+    }
+}
+
 // ---- the program ---------------------------------------------------------------------------------------------------
 
 typedef struct { const char *name; void (*run)(void); } entry;
@@ -689,6 +778,10 @@ static const entry CASES[] = {
     { "abort-pipelineasync", abort_render_pipeline_async },
     { "abort-computepipelineasync", abort_compute_pipeline_async },
     { "rodepth", read_only_depth },
+    { "abort-bundleencoder", abort_bundle_encoder },
+    { "abort-bundlefinish", abort_bundle_finish },
+    { "abort-bundlereleased", abort_bundle_released },
+    { "bundlelast", bundle_last },
 };
 
 int main(int argc, char **argv) {

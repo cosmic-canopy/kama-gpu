@@ -5,6 +5,10 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.0] — unreleased
 
+- **New: render bundles** (2026-12-30, kama 0.9.1126; AGENTS.gpu.md item 23, GPU-7's second part).
+  `device.createRenderBundleEncoder(descriptor:)` records a pass's setting and drawing calls once, its `finish()` gives a
+  `RenderBundle`, and `pass.executeBundles(bundles:)` draws them in any pass of the same formats. Natively a bundle is tried
+  out in a pass that is never submitted before it is made, since wgpu-native v29 ends the program on one it refuses.
 - **New: indirect draws and dispatches** (2026-12-30, kama 0.9.1126; AGENTS.gpu.md item 22, GPU-7's first part).
   `drawIndirect` and `drawIndexedIndirect` on a render pass, and `dispatchWorkgroupsIndirect` on a compute pass, read
   their numbers from a buffer made with `BufferUsage::Indirect`, so a compute pass can decide how much is drawn.

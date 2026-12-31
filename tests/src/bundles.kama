@@ -1,0 +1,744 @@
+// GPU-7's second half, a step a tick on every leg: render bundles (AGENTS.gpu.md item 23).
+//
+// Natively wgpu-native v29 ends the program on a bundle it refuses, as its encoder is made and as it is finished, so
+// each mistake here is one a program would have ended on, held to being one validation error on every leg. Firefox
+// reports a message it has given a device before no more, so each mistake has a label or a number of its own.
+//
+// Two devices: the first is destroyed at the last, as a test stands in for a loss, and the second holds what making many
+// bundles keeps.
+
+import {
+    core::println,
+    std::collections::DynamicArray,
+    gpu::Feature, gpu::FeatureSet, gpu::Color, gpu::CommandEncoder, gpu::Buffer, gpu::BufferUsage,
+    gpu::RenderPass, gpu::RenderPassDescriptor, gpu::ColorAttachment, gpu::DepthStencilAttachment, gpu::DepthAccess,
+    gpu::DepthLoad, gpu::StencilAccess, gpu::StencilLoad, gpu::StoreOp,
+    gpu::Texture, gpu::TextureDescriptor, gpu::TextureViewDescriptor, gpu::TextureFormat, gpu::TextureUsage,
+    gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState, gpu::IndexFormat, gpu::VertexBufferLayout,
+    gpu::VertexFormat, gpu::VertexStepMode, gpu::DepthStencilState, gpu::CompareFunction, gpu::StencilOperation,
+    gpu::Layout, gpu::RenderPipelineDescriptor, gpu::RenderPipeline, gpu::ShaderModule, gpu::ShaderStage,
+    gpu::BindGroup, gpu::BindGroupDescriptor, gpu::BindingResource, gpu::BufferBinding, gpu::BindGroupLayout,
+    gpu::BindGroupLayoutDescriptor, gpu::BindingLayout, gpu::BufferBindingLayout, gpu::BufferBindingType,
+    gpu::PipelineLayoutDescriptor,
+    gpu::RenderBundleEncoderDescriptor, gpu::RenderBundleEncoder, gpu::RenderBundle, gpu::ErrorScope, gpu::ErrorFilter,
+    Bench, FIRST, DONE, Verdicts, SIDE, columnsWgsl, columns, columnTarget, columnPass, shown, awaitColumns, awaitPattern,
+    destroyDevice, objectsKept, privateBytes,
+};
+export { BundleRun };
+
+comptime int32 MADE = 200;              // the bundles the memory case makes a look
+comptime int64 KEPT_KB = 16;            // the most the process may grow by for each, natively
+
+@compileFor(ARCH_WASM32)
+fn bool onTheWeb() { return true; }
+@compileFor(!ARCH_WASM32)
+fn bool onTheWeb() { return false; }
+
+// Instance i covers the column its vertex buffer names, moved by a uniform, by one at a dynamic offset and by one for each
+// six vertices before.
+fn string movedWgsl() { return "@group(0) @binding(0) var<uniform> base: vec4u;\n@group(1) @binding(0) var<uniform> shift: vec4u;\n@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) column: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));\n    let p = at[v % 6u];\n    let i = column + base.x + shift.x + v / 6u;\n    return vec4f((f32(i) + p.x) / 8.0 - 1.0, p.y * 2.0 - 1.0, 0.5, 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
+
+// The same columns, their texels put back to nothing; and a storage buffer written as they are drawn.
+fn string erasingWgsl() { return columnsWgsl().replace(old: "vec4f(1.0, 0.0, 0.0, 1.0)", with: "vec4f(0.0, 0.0, 0.0, 0.0)"); }
+fn string writingWgsl() { return "@group(0) @binding(0) var<storage, read_write> seen: array<u32>;\n@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f { return vec4f(f32(v), 0.0, 0.0, 1.0); }\n@fragment fn fs() -> @location(0) vec4f { seen[0] = 1u; return vec4f(1.0); }\n"; }
+
+fn DynamicArray<uint32> words(uint32 n) {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    for (uint32 i = 0; i < n; i = i + 1) { list.add(item: 0); }
+    return list;
+}
+
+fn RenderBundleEncoderDescriptor plainBundle(string label) {
+    RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+    d.color(format: TextureFormat::RGBA8Unorm);
+    d.label(text: give label);
+    return d;
+}
+
+type resource BundleRun {
+    Bench plain;       // destroyed at the last
+    Bench many;        // what making many keeps
+    bool unchecked;    // `--unchecked-bundles`
+    bool onMany = false;
+    Optional<RenderBundle> kept = Optional::None;
+    Optional<RenderBundleEncoder> open = Optional::None;
+    Optional<CommandEncoder> recorded = Optional::None;
+
+    public ctor make(bool adapterOptional, bool unchecked) {
+        this.unchecked = unchecked;
+        this.plain = Bench.make(cases: "bundle", adapterOptional: adapterOptional, features: FeatureSet.empty());
+        this.many = Bench.make(cases: "bundles' memory", adapterOptional: adapterOptional, features: FeatureSet.empty());
+    }
+
+    public fn ref Verdicts verdicts() { if (this.onMany) { return this.many.verdicts(); } return this.plain.verdicts(); }
+
+    // One tick's step: true once every case has run.
+    public unsafe fn bool step() {
+        if (!this.onMany && this.plain.at() >= DONE) { this.onMany = true; }
+        if (this.onMany) { this.manyStep(); return this.many.at() >= DONE; }
+        this.plainStep();
+        return false;
+    }
+
+    unsafe fn void plainStep() {
+        this.plain.tick();
+        int32 s = this.plain.at();
+        if (s < FIRST) { this.plain.opening(); }
+        else if (s == 10) {
+            // what the bundle draws with is gone before it is finished, and the encoder before it is executed
+            RenderBundleEncoder enc = everyCall(on: this.plain);
+            RenderBundle made = give enc.finish();
+            executed(on: this.plain, bundle: made);
+            this.plain.next(to: 11);
+        }
+        else if (s == 11) { awaitPattern(on: this.plain, name: "a bundle draws by each of a pass's calls, its pipeline, buffers and groups dropped before it is finished", want: "...##...#.#.#...", next: 12); }
+        else if (s == 12) { this.plain.awaitNone(name: "and it is taken with no error", next: 20); }
+        else if (s == 20) { this.inOrder(); this.plain.next(to: 21); }
+        else if (s == 21) { awaitPattern(on: this.plain, name: "bundles are drawn in the order given, one of them twice and one a copy, and the pass draws on after", want: "#.##.....#......", next: 22); }
+        else if (s == 22) { this.plain.awaitNone(name: "and they are taken with no error", next: 30); }
+        else if (s == 30) { this.unset(); this.plain.next(to: 31); }
+        else if (s == 31) { this.plain.awaitOne(name: "a bundle executed leaves the pass no pipeline: a draw after it is a validation error", saying: "", next: 32); }
+        else if (s == 32) { this.nothing(); this.plain.next(to: 33); }
+        else if (s == 33) { this.plain.awaitNone(name: "a bundle of nothing, and no bundle at all, are taken", next: 34); }
+        else if (s == 34 && this.unchecked) {
+            println(s: "info this browser drops a bundle's read-only flags (--unchecked-bundles), so the cases that need one hold that");
+            this.heldReadOnly(plainTexture: false, sent: false);
+            this.plain.next(to: 340);
+        }
+        else if (s == 340) { this.plain.awaitOne(name: "a bundle made with depthReadOnly and stencilReadOnly is refused where a pass holds both (--unchecked-bundles)", saying: "", next: 380); }
+        else if (s == 34) { this.heldReadOnly(plainTexture: false, sent: true); this.plain.next(to: 35); }
+        else if (s == 35) { awaitColumns(on: this.plain, name: "a bundle made with depthReadOnly and stencilReadOnly draws in a pass that holds both, against the depth stored before", from: 0, count: 3, next: 36); }
+        else if (s == 36) { this.heldReadOnly(plainTexture: true, sent: true); this.plain.next(to: 37); }
+        else if (s == 37) { awaitColumns(on: this.plain, name: "and on a depth texture made for passes alone", from: 0, count: 3, next: 38); }
+        else if (s == 38) { this.plain.awaitNone(name: "and both are taken with no error, the device not lost", next: 380); }
+        else if (s == 380) { this.tested(); this.plain.next(to: 381); }
+        else if (s == 381) { awaitPattern(on: this.plain, name: "a bundle's draws test against the stencil reference its pass set", want: "##........#.....", next: 382); }
+        else if (s == 382) { this.plain.awaitNone(name: "and are taken with no error", next: 383); }
+        else if (s == 383) { this.emptyFirst(); this.plain.next(to: 384); }
+        else if (s == 384) { awaitColumns(on: this.plain, name: "a bundle for a pass whose first colour is left empty draws in one", from: 2, count: 4, next: 385); }
+        else if (s == 385) { this.plain.awaitNone(name: "and it is taken with no error", next: 400); }
+        // the formats a bundle encoder is made for: 0 to 8, each a step made and a step awaited
+        else if (s >= 400 && s < 418) {
+            int32 kind = (s - 400) / 2;
+            int32 then = s == 417 ? 56 : s + 1;
+            if (s % 2 == 0) { RenderBundleEncoder bad = this.plain.gpu().createRenderBundleEncoder(descriptor: wrongFormats(kind: kind)); this.plain.next(to: s + 1); }
+            else if (kind == 6 && this.unchecked) { this.plain.awaitNone(name: "a sample count of 16 is taken as the encoder is made (--unchecked-bundles)", next: then); }
+            else { this.plain.awaitOne(name: formatsWrong(kind: kind) + ": a validation error as the encoder is made, not the end of the program", saying: kind == 7 ? "the device was not given it" : "", next: then); }
+        }
+        else if (s == 56) { this.spoiledEncoder(records: false); this.plain.next(to: 57); }
+        else if (s == 57) { this.plain.awaitSome(name: "an encoder refused as it was made is refused again as it is finished", least: 2, most: 2, next: 58); }
+        else if (s == 58) { this.spoiledEncoder(records: true); this.plain.next(to: 59); }
+        else if (s == 59) { this.plain.awaitSome(name: "and recording on one between the two does not end the program", least: 2, most: 4, next: 60); }
+        // what a bundle's commands get wrong: 0 to 27
+        else if (s >= 60 && s < 116) {
+            int32 kind = (s - 60) / 2;
+            bool dropsIt = this.unchecked && (kind == 2 || kind == 3);
+            if (s % 2 == 0) { RenderBundle bad = misrecorded(on: this.plain, kind: kind); this.kept = Optional::Some(value: give bad); this.plain.next(to: s + 1); }
+            else if (dropsIt) { this.plain.awaitNone(name: "a bundle with " + misrecording(kind: kind) + " is taken (--unchecked-bundles)", next: s + 1); }
+            else { this.plain.awaitOne(name: "a bundle with " + misrecording(kind: kind) + " is a validation error as it is finished, not the end of the program", saying: "", next: s + 1); }
+        }
+        else if (s == 116) {   // the last of them, executed
+            CommandEncoder enc = this.plain.encoder();
+            Texture target = columnTarget(on: this.plain);
+            RenderPassDescriptor pd = columnPass(target: target);
+            pd.label(text: "executes a refused one");
+            RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+            DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+            match (replaceNone(slot: this.kept)) { case Some(value: b): { bundles.add(item: give b); } case None: { } };
+            pass.executeBundles(bundles: bundles);
+            CommandEncoder after = give pass.end();
+            this.plain.unsent(encoder: give after);
+            this.plain.next(to: 117);
+        }
+        else if (s == 117) { this.plain.awaitOne(name: "a refused bundle executed is a validation error at the encoder's finish", saying: "", next: 120); }
+        // what a pass and its bundle do not agree on: 0 to 4
+        else if (s == 126 && this.unchecked) { this.plain.next(to: 130); }   // Firefox says of each what it said at 34
+        else if (s >= 120 && s < 130) {
+            int32 kind = (s - 120) / 2;
+            if (s % 2 == 0) { this.mismatched(kind: kind); this.plain.next(to: s + 1); }
+            else { this.plain.awaitOne(name: "a bundle " + mismatch(kind: kind) + " is a validation error at the encoder's finish", saying: "", next: s + 1); }
+        }
+        else if (s == 130) {
+            RenderBundleEncoder enc = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "a huge draw"));
+            enc.setPipeline(pipeline: columns(on: this.plain));
+            enc.draw(vertexCount: 0x80000000, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+            RenderBundle made = give enc.finish();
+            this.plain.next(to: 131);
+        }
+        else if (s == 131) {
+            if (onTheWeb()) { this.plain.awaitOne(name: "a bundle's draw of 2^31 vertices is refused on the web in the package's words, which emdawnwebgpu cannot hand a browser", saying: "2^31 or more", next: 132); }
+            else { this.plain.awaitNone(name: "a bundle's draw of 2^31 vertices is taken natively, as WebGPU takes it", next: 132); }
+        }
+        else if (s == 132) {
+            RenderBundleEncoder enc = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "a huge instancing"));
+            enc.setPipeline(pipeline: columns(on: this.plain));
+            enc.setIndexBuffer(binding: BufferBinding.whole(buffer: this.plain.emptyBuffer(size: 24, usage: BufferUsage::Index, label: "indices")), format: IndexFormat::Uint32);
+            enc.drawIndexed(indexCount: 6, instanceCount: 0x80000001, firstIndex: 0, baseVertex: 0, firstInstance: 0);
+            RenderBundle made = give enc.finish();
+            this.plain.next(to: 133);
+        }
+        else if (s == 133) {
+            if (onTheWeb()) { this.plain.awaitOne(name: "and an indexed draw of 2^31 instances is too", saying: "2^31 or more", next: 134); }
+            else { this.plain.awaitNone(name: "and an indexed draw of 2^31 instances is too", next: 134); }
+        }
+        else if (s == 134) {
+            // the device goes with an encoder open and a bundle made
+            RenderBundleEncoder enc = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "open at the loss"));
+            enc.setPipeline(pipeline: columns(on: this.plain));
+            enc.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+            destroyDevice(device: this.plain.gpu().raw());
+            RenderBundle late = give enc.finish();
+            executed(on: this.plain, bundle: late);
+            RenderBundleEncoder after = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "made after the loss"));
+            after.setPipeline(pipeline: columns(on: this.plain));
+            after.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+            RenderBundle never = give after.finish();
+            this.plain.verdict(name: "a bundle finished, executed and made on a lost device does not end the program", why: "");
+            this.plain.next(to: DONE);
+        }
+    }
+
+    // A bundle of columns 0 to 3 and one that erases column 1, then the first's copy... each executed in one pass.
+    unsafe fn void inOrder() {
+        RenderPipeline draws = columns(on: this.plain);
+        RenderPipeline erases = pipelineOf(on: this.plain, wgsl: erasingWgsl(), label: "erasing");
+        RenderBundleEncoder e1 = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "four columns"));
+        e1.setPipeline(pipeline: draws);
+        e1.draw(vertexCount: 6, instanceCount: 4, firstVertex: 0, firstInstance: 0);
+        RenderBundle four = give e1.finish();
+        RenderBundleEncoder e2 = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "erases column 1"));
+        e2.setPipeline(pipeline: erases);
+        e2.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 1);
+        RenderBundle one = give e2.finish();
+        DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+        bundles.add(item: copy one);
+        bundles.add(item: give four);
+        bundles.add(item: give one);
+        Texture target = columnTarget(on: this.plain);
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+        pass.executeBundles(bundles: bundles);
+        pass.setPipeline(pipeline: draws);
+        pass.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 9);
+        CommandEncoder after = give pass.end();
+        shown(on: this.plain, encoder: give after, target: target);
+    }
+
+    // The pass's own pipeline set, a bundle executed, then a draw.
+    unsafe fn void unset() {
+        RenderPipeline draws = columns(on: this.plain);
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "a column"));
+        e.setPipeline(pipeline: draws);
+        e.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+        DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+        bundles.add(item: give e.finish());
+        Texture target = columnTarget(on: this.plain);
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+        pass.setPipeline(pipeline: draws);
+        pass.executeBundles(bundles: bundles);
+        pass.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 9);
+        CommandEncoder after = give pass.end();
+        this.plain.unsent(encoder: give after);
+    }
+
+    unsafe fn void nothing() {
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "nothing"));
+        RenderBundle none = give e.finish();
+        executed(on: this.plain, bundle: none);
+        // and one with a colour attachment left empty, and depth alone, in passes nobody begins
+        RenderBundleEncoderDescriptor sparse = RenderBundleEncoderDescriptor.make();
+        sparse.emptyColor();
+        sparse.color(format: TextureFormat::RGBA8Unorm);
+        sparse.sampleCount(count: 4);
+        RenderBundleEncoder e2 = this.plain.gpu().createRenderBundleEncoder(descriptor: give sparse);
+        RenderBundle second = give e2.finish();
+        RenderBundleEncoderDescriptor deep = RenderBundleEncoderDescriptor.make();
+        deep.depthStencil(format: TextureFormat::Depth32Float);
+        RenderBundleEncoder e3 = this.plain.gpu().createRenderBundleEncoder(descriptor: give deep);
+        RenderBundle third = give e3.finish();
+        // eight colours, the most, and two: what is remembered of them natively must not pass for nine, or for another second
+        RenderBundleEncoderDescriptor eight = RenderBundleEncoderDescriptor.make();
+        for (int32 i = 0; i < 8; i = i + 1) { eight.color(format: TextureFormat::R8Unorm); }
+        RenderBundleEncoder e5 = this.plain.gpu().createRenderBundleEncoder(descriptor: give eight);
+        RenderBundleEncoderDescriptor pair = RenderBundleEncoderDescriptor.make();
+        pair.color(format: TextureFormat::RGBA8Unorm);
+        pair.color(format: TextureFormat::RGBA8Unorm);
+        RenderBundleEncoder e6 = this.plain.gpu().createRenderBundleEncoder(descriptor: give pair);
+        // an encoder dropped unfinished
+        RenderBundleEncoder e4 = this.plain.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "dropped"));
+        e4.setPipeline(pipeline: columns(on: this.plain));
+        CommandEncoder enc = this.plain.encoder();
+        Texture target = columnTarget(on: this.plain);
+        RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+        DynamicArray<RenderBundle> empty = DynamicArray.empty();
+        pass.executeBundles(bundles: empty);
+        CommandEncoder after = give pass.end();
+        this.plain.submitted(encoder: give after);
+    }
+
+    // Depth cleared to 0.75 by one pass, then a pass holding it read-only draws three columns at 0.5 by a bundle.
+    unsafe fn void heldReadOnly(bool plainTexture, bool sent) {
+        TextureUsage uses = plainTexture ? TextureUsage::RenderAttachment : TextureUsage::RenderAttachment | TextureUsage::TextureBinding;
+        Texture depth = this.plain.gpu().createTexture(descriptor: TextureDescriptor.make(width: SIDE, height: SIDE, format: TextureFormat::Depth24PlusStencil8, usage: uses));
+        RenderPipeline tests = depthPipeline(on: this.plain, writes: false);
+        RenderBundleEncoderDescriptor d = plainBundle(label: "holds both");
+        d.depthStencil(format: TextureFormat::Depth24PlusStencil8);
+        d.depthReadOnly(on: true);
+        d.stencilReadOnly(on: true);
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: give d);
+        e.setPipeline(pipeline: tests);
+        e.draw(vertexCount: 6, instanceCount: 3, firstVertex: 0, firstInstance: 0);
+        DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+        bundles.add(item: give e.finish());
+        CommandEncoder enc = this.plain.encoder();
+        RenderPassDescriptor first = RenderPassDescriptor.make();
+        DepthStencilAttachment clears = DepthStencilAttachment.make(view: depth.createView(descriptor: TextureViewDescriptor.make()));
+        clears.depth(access: DepthAccess::ReadWrite(load: DepthLoad::Clear(value: 0.75), store: StoreOp::Store));
+        clears.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 0), store: StoreOp::Store));
+        first.depthStencil(attachment: give clears);
+        RenderPass clearing = give enc.beginRenderPass(descriptor: give first);
+        CommandEncoder between = give clearing.end();
+        Texture target = columnTarget(on: this.plain);
+        RenderPassDescriptor second = columnPass(target: target);
+        second.depthStencil(attachment: holdsBoth(texture: depth));
+        RenderPass pass = give between.beginRenderPass(descriptor: give second);
+        pass.executeBundles(bundles: bundles);
+        CommandEncoder after = give pass.end();
+        if (sent) { shown(on: this.plain, encoder: give after, target: target); } else { this.plain.unsent(encoder: give after); }
+    }
+
+    // Four columns by a bundle, in a pass whose first colour attachment is empty.
+    unsafe fn void emptyFirst() {
+        ShaderModule m = this.plain.shader(wgsl: columnsWgsl().replace(old: "@location(0) vec4f { return", with: "@location(1) vec4f { return"), label: "the second colour");
+        RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+        FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+        f.emptyTarget();
+        f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+        p.fragment(state: give f);
+        RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+        d.emptyColor();
+        d.color(format: TextureFormat::RGBA8Unorm);
+        d.label(text: "the second colour");
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: give d);
+        e.setPipeline(pipeline: this.plain.gpu().createRenderPipeline(descriptor: give p));
+        e.draw(vertexCount: 6, instanceCount: 4, firstVertex: 0, firstInstance: 2);
+        DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+        bundles.add(item: give e.finish());
+        Texture target = columnTarget(on: this.plain);
+        RenderPassDescriptor pd = RenderPassDescriptor.make();
+        pd.emptyColor();
+        pd.color(attachment: ColorAttachment.clearing(view: target.createView(descriptor: TextureViewDescriptor.make()), color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        pass.executeBundles(bundles: bundles);
+        CommandEncoder after = give pass.end();
+        shown(on: this.plain, encoder: give after, target: target);
+    }
+
+    // Stencil cleared to 5 and tested as equal to the pass's reference: a bundle drawn at 5 shows, one drawn at 4 does
+    // not, and the pass's own draw at 5 after them does.
+    unsafe fn void tested() {
+        Texture stencil = this.plain.gpu().createTexture(descriptor: TextureDescriptor.make(width: SIDE, height: SIDE, format: TextureFormat::Depth24PlusStencil8, usage: TextureUsage::RenderAttachment));
+        RenderPipelineDescriptor p = drawing(on: this.plain, wgsl: columnsWgsl(), label: "equal to the reference", format: TextureFormat::RGBA8Unorm);
+        DepthStencilState z = DepthStencilState.make(format: TextureFormat::Depth24PlusStencil8, depthWriteEnabled: false, depthCompare: CompareFunction::Always);
+        z.stencilFront.compare = CompareFunction::Equal;
+        z.stencilBack.compare = CompareFunction::Equal;
+        p.depthStencil(state: z);
+        RenderPipeline equal = this.plain.gpu().createRenderPipeline(descriptor: give p);
+        DynamicArray<RenderBundle> shows = DynamicArray.empty();
+        RenderBundle first = this.testing(pipeline: equal, column: 0, count: 2);
+        shows.add(item: copy first);
+        DynamicArray<RenderBundle> hidden = DynamicArray.empty();
+        hidden.add(item: this.testing(pipeline: equal, column: 5, count: 3));
+        Texture target = columnTarget(on: this.plain);
+        RenderPassDescriptor pd = columnPass(target: target);
+        DepthStencilAttachment a = DepthStencilAttachment.make(view: stencil.createView(descriptor: TextureViewDescriptor.make()));
+        a.depth(access: DepthAccess::ReadWrite(load: DepthLoad::Clear(value: 1.0), store: StoreOp::Store));
+        a.stencil(access: StencilAccess::ReadWrite(load: StencilLoad::Clear(value: 5), store: StoreOp::Store));
+        pd.depthStencil(attachment: give a);
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        pass.setStencilReference(reference: 5);
+        pass.executeBundles(bundles: shows);
+        pass.setStencilReference(reference: 4);
+        pass.executeBundles(bundles: hidden);
+        pass.setStencilReference(reference: 5);
+        pass.setPipeline(pipeline: equal);
+        pass.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 10);
+        CommandEncoder after = give pass.end();
+        shown(on: this.plain, encoder: give after, target: target);
+    }
+    unsafe fn RenderBundle testing(ref RenderPipeline pipeline, uint32 column, uint32 count) {
+        RenderBundleEncoderDescriptor d = plainBundle(label: "tests stencil from ${column}");
+        d.depthStencil(format: TextureFormat::Depth24PlusStencil8);
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: give d);
+        e.setPipeline(pipeline: pipeline);
+        e.draw(vertexCount: 6, instanceCount: count, firstVertex: 0, firstInstance: column);
+        return give e.finish();
+    }
+
+    // An encoder refused as it was made, then finished, with calls recorded on it between or none.
+    unsafe fn void spoiledEncoder(bool records) {
+        RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+        d.label(text: records ? "spoiled and recorded on" : "spoiled at its making");
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: give d);
+        if (records) {
+            e.setPipeline(pipeline: columns(on: this.plain));
+            e.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+        }
+        RenderBundle none = give e.finish();
+    }
+
+    // A pass and a bundle that do not agree: 0 the colour format, 1 the sample count, 2 a pass without the bundle's
+    // depth, 3 a pass holding its depth read-only and a bundle not made to, 4 its stencil. 3 and 4 on a texture made for
+    // passes alone, which natively on Direct3D 12 the package holds writable (item 13).
+    unsafe fn void mismatched(int32 kind) {
+        RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+        d.label(text: "mismatch ${kind}");
+        d.color(format: kind == 0 ? TextureFormat::BGRA8Unorm : TextureFormat::RGBA8Unorm);
+        if (kind == 1) { d.sampleCount(count: 4); }
+        if (kind == 2) { d.depthStencil(format: TextureFormat::Depth32Float); }
+        if (kind >= 3) {
+            d.depthStencil(format: TextureFormat::Depth24PlusStencil8);
+            d.depthReadOnly(on: kind == 4);
+            d.stencilReadOnly(on: kind == 3);
+        }
+        RenderBundleEncoder e = this.plain.gpu().createRenderBundleEncoder(descriptor: give d);
+        DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+        bundles.add(item: give e.finish());
+        Texture target = columnTarget(on: this.plain);
+        RenderPassDescriptor pd = columnPass(target: target);
+        pd.label(text: "disagrees ${kind}");
+        if (kind >= 3) {
+            Texture depth = this.plain.gpu().createTexture(descriptor: TextureDescriptor.make(width: SIDE, height: SIDE, format: TextureFormat::Depth24PlusStencil8, usage: TextureUsage::RenderAttachment));
+            pd.depthStencil(attachment: holdsBoth(texture: depth));
+        }
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        pass.executeBundles(bundles: bundles);
+        CommandEncoder after = give pass.end();
+        this.plain.unsent(encoder: give after);
+    }
+
+    // Many bundles made and dropped, each drawing from a buffer of 64 KiB. Natively wgpu-native keeps the command buffer
+    // each was tried in, for good (its #638), and so must keep little else.
+    unsafe fn void manyStep() {
+        this.many.tick();
+        int32 s = this.many.at();
+        if (s < FIRST) { this.many.opening(); return; }
+        if (s >= DONE) { return; }
+        if (onTheWeb()) {
+            println(s: "info the bundles' memory case runs natively only: a browser keeps no registry a program can read");
+            this.many.next(to: DONE);
+            return;
+        }
+        this.makeMany();   // what the first ones allocate for good is the device's, not theirs
+        int64 before = privateBytes();
+        int64 objects = objectsKept(instance: this.many.instanceRaw());
+        this.makeMany();
+        this.makeMany();
+        int64 each = (privateBytes() - before) / 1024 / cast<int64>(2 * MADE);
+        this.many.verdict(name: "a bundle made and dropped natively keeps no more than ${KEPT_KB} KB", why: each <= KEPT_KB ? "" : "each keeps ${each} KB");
+        int64 more = objectsKept(instance: this.many.instanceRaw()) - objects;
+        this.many.verdict(name: "and no pipeline, buffer, texture or bundle more in wgpu-native's registry", why: more == 0 ? "" : "${more} more");
+        this.many.next(to: DONE);
+    }
+    unsafe fn void makeMany() {
+        RenderPipeline draws = pipelineReading(on: this.many);
+        for (int32 i = 0; i < MADE; i = i + 1) {
+            Buffer b = this.many.emptyBuffer(size: 65536, usage: BufferUsage::Vertex, label: "a bundle's own");
+            RenderBundleEncoder e = this.many.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "one of many"));
+            e.setPipeline(pipeline: draws);
+            e.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: give b));
+            e.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+            RenderBundle made = give e.finish();
+        }
+        this.many.submitted(encoder: this.many.encoder());
+        this.many.gpu().poll(wait: true);
+    }
+}
+
+fn Optional<RenderBundle> replaceNone(ref Optional<RenderBundle> slot) {
+    Optional<RenderBundle> got = Optional::None;
+    match (slot) { case Some(value: b): { got = Optional::Some(value: copy b); } case None: { } };
+    slot = Optional::None;
+    return got;
+}
+
+unsafe fn DepthStencilAttachment holdsBoth(ref Texture texture) {
+    DepthStencilAttachment a = DepthStencilAttachment.make(view: texture.createView(descriptor: TextureViewDescriptor.make()));
+    a.depth(access: DepthAccess::ReadOnly);
+    a.stencil(access: StencilAccess::ReadOnly);
+    return a;
+}
+
+unsafe fn RenderPipelineDescriptor drawing(ref Bench on, string wgsl, const ref string label, TextureFormat format) {
+    ShaderModule m = on.shader(wgsl: give wgsl, label: copy label);
+    RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+    FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+    f.target(state: ColorTargetState.make(format: format));
+    p.fragment(state: give f);
+    p.label(text: copy label);
+    return p;
+}
+unsafe fn RenderPipeline pipelineOf(ref Bench on, string wgsl, string label) {
+    return on.gpu().createRenderPipeline(descriptor: drawing(on: on, wgsl: give wgsl, label: label, format: TextureFormat::RGBA8Unorm));
+}
+// The columns, tested against depth, and writing it or not.
+unsafe fn RenderPipeline depthPipeline(ref Bench on, bool writes) {
+    RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: writes ? "writes depth" : "tests depth", format: TextureFormat::RGBA8Unorm);
+    p.depthStencil(state: DepthStencilState.make(format: TextureFormat::Depth24PlusStencil8, depthWriteEnabled: writes, depthCompare: CompareFunction::Less));
+    return on.gpu().createRenderPipeline(descriptor: give p);
+}
+// One reading a position from slot 0, a vertex each.
+unsafe fn RenderPipeline pipelineReading(ref Bench on) {
+    ShaderModule m = on.shader(wgsl: "@vertex fn vs(@location(0) p: vec4f) -> @builtin(position) vec4f { return p; }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }\n", label: "reads slot 0");
+    VertexState v = VertexState.make(module: copy m, entryPoint: "vs");
+    VertexBufferLayout at = VertexBufferLayout.make(arrayStride: 16);
+    at.attribute(format: VertexFormat::Float32x4, offset: 0, shaderLocation: 0);
+    v.buffer(layout: give at);
+    RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: give v);
+    FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+    f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+    p.fragment(state: give f);
+    p.label(text: "reads slot 0");
+    return on.gpu().createRenderPipeline(descriptor: give p);
+}
+
+unsafe fn BindGroupLayout uniformLayout(ref Bench on, bool dynamic) {
+    BufferBindingLayout u = BufferBindingLayout.make();
+    u.kind = BufferBindingType::Uniform;
+    u.hasDynamicOffset = dynamic;
+    BindGroupLayoutDescriptor l = BindGroupLayoutDescriptor.make();
+    l.entry(binding: 0, visibility: ShaderStage::Vertex, layout: BindingLayout::Buffer(layout: u));
+    return on.gpu().createBindGroupLayout(descriptor: give l);
+}
+unsafe fn BindGroup groupOf(ref Bench on, ref BindGroupLayout layout, ref Buffer buffer, uint64 size) {
+    BindGroupDescriptor g = BindGroupDescriptor.make(layout: copy layout);
+    g.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.range(buffer: copy buffer, offset: 0, size: size)));
+    return on.gpu().createBindGroup(descriptor: give g);
+}
+
+// A bundle recorded by every call it has, each number other than its default, and all it draws with dropped with this.
+unsafe fn RenderBundleEncoder everyCall(ref Bench on) {
+    BindGroupLayout still = uniformLayout(on: on, dynamic: false);
+    BindGroupLayout moving = uniformLayout(on: on, dynamic: true);
+    PipelineLayoutDescriptor pl = PipelineLayoutDescriptor.make();
+    pl.group(layout: copy still);
+    pl.group(layout: copy moving);
+    ShaderModule m = on.shader(wgsl: movedWgsl(), label: "moved columns");
+    VertexState v = VertexState.make(module: copy m, entryPoint: "vs");
+    VertexBufferLayout column = VertexBufferLayout.make(arrayStride: 4);
+    column.stepMode(mode: VertexStepMode::Instance);
+    column.attribute(format: VertexFormat::Uint32, offset: 0, shaderLocation: 0);
+    v.buffer(layout: give column);
+    RenderPipelineDescriptor pd = RenderPipelineDescriptor.make(layout: Layout::Explicit(layout: on.gpu().createPipelineLayout(descriptor: give pl)), vertex: give v);
+    FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+    f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+    pd.fragment(state: give f);
+    RenderPipeline pipeline = on.gpu().createRenderPipeline(descriptor: give pd);
+
+    DynamicArray<uint32> two = words(n: 4);
+    two[0] = 2;
+    Buffer steady = on.buffer(size: 16, usage: BufferUsage::Uniform | BufferUsage::CopyDst, label: "moved by 2", words: two);
+    DynamicArray<uint32> shifts = words(n: 68);   // 8 at its start, 1 at 256 bytes
+    shifts[0] = 8;
+    shifts[64] = 1;
+    Buffer shift = on.buffer(size: 272, usage: BufferUsage::Uniform | BufferUsage::CopyDst, label: "moved by 8 or 1", words: shifts);
+    DynamicArray<uint32> cols = words(n: 5);   // 0, 1, 5 and 6, from its 4th byte
+    cols[0] = 77; cols[2] = 1; cols[3] = 5; cols[4] = 6;
+    Buffer instances = on.buffer(size: 20, usage: BufferUsage::Vertex | BufferUsage::CopyDst, label: "columns", words: cols);
+    DynamicArray<uint32> index = words(n: 13);   // from its 4th byte six of 98, then 6 to 11
+    index[0] = 99;
+    for (uint32 i = 0; i < 6; i = i + 1) { index[cast<isize>(i) + 1] = 98; index[cast<isize>(i) + 7] = i + 6; }
+    Buffer indices = on.buffer(size: 52, usage: BufferUsage::Index | BufferUsage::CopyDst, label: "indices from 6", words: index);
+    DynamicArray<uint32> counts = words(n: 13);   // a draw's at 16 bytes, an indexed draw's at 32
+    for (isize i = 0; i < 4; i = i + 1) { counts[i] = 9; }
+    counts[4] = 6; counts[5] = 1;
+    counts[8] = 6; counts[9] = 1; counts[10] = 6; counts[11] = 0xFFFFFFFA;
+    Buffer indirect = on.buffer(size: 52, usage: BufferUsage::Indirect | BufferUsage::CopyDst, label: "counts", words: counts);
+
+    RenderBundleEncoder e = on.gpu().createRenderBundleEncoder(descriptor: plainBundle(label: "every call"));
+    e.setPipeline(pipeline: pipeline);
+    e.setBindGroup(index: 0, group: groupOf(on: on, layout: still, buffer: steady, size: 16));
+    BindGroup shifted = groupOf(on: on, layout: moving, buffer: shift, size: 16);
+    DynamicArray<uint32> offsets = DynamicArray.empty();
+    offsets.add(item: 256);
+    e.setBindGroupWithOffsets(index: 1, group: shifted, offsets: offsets.view());
+    e.setVertexBuffer(slot: 0, binding: BufferBinding.range(buffer: give instances, offset: 4, size: 16));
+    e.setIndexBuffer(binding: BufferBinding.range(buffer: give indices, offset: 4, size: 48), format: IndexFormat::Uint32);
+    e.drawIndexed(indexCount: 6, instanceCount: 2, firstIndex: 6, baseVertex: -6, firstInstance: 1);   // 1 and 5, by 3: 4 and 8
+    e.drawIndirect(indirectBuffer: indirect, indirectOffset: 16);                                      // 0, by 3: 3
+    offsets[0] = 0;
+    e.setBindGroupWithOffsets(index: 1, group: shifted, offsets: offsets.view());
+    e.drawIndexedIndirect(indirectBuffer: indirect, indirectOffset: 32);                               // 0, by 10: 10
+    e.draw(vertexCount: 6, instanceCount: 1, firstVertex: 6, firstInstance: 1);                        // 1, by 10, and 1 for its second six: 12
+    return e;
+}
+
+// `bundle` executed in a pass of its own, and what it drew read back.
+unsafe fn void executed(ref Bench on, const ref RenderBundle bundle) {
+    DynamicArray<RenderBundle> bundles = DynamicArray.empty();
+    bundles.add(item: copy bundle);
+    Texture target = columnTarget(on: on);
+    CommandEncoder enc = on.encoder();
+    RenderPass pass = give enc.beginRenderPass(descriptor: columnPass(target: target));
+    pass.executeBundles(bundles: bundles);
+    CommandEncoder after = give pass.end();
+    shown(on: on, encoder: give after, target: target);
+}
+
+// ---- mistakes ----
+
+fn string formatsWrong(int32 kind) {
+    return kind == 0 ? "nine colour attachments" : kind == 1 ? "no attachments" : kind == 2 ? "a depth format as a colour attachment's"
+         : kind == 3 ? "a colour format as the depth-stencil attachment's" : kind == 4 ? "64 bytes of colour a sample"
+         : kind == 5 ? "two empty colour attachments and no other" : kind == 6 ? "a sample count of 16"
+         : kind == 8 ? "a depth format as the second colour attachment's" : "a format whose feature the device was not given";
+}
+fn RenderBundleEncoderDescriptor wrongFormats(int32 kind) {
+    RenderBundleEncoderDescriptor d = RenderBundleEncoderDescriptor.make();
+    d.label(text: "formats ${kind}");
+    if (kind == 0) { for (int32 i = 0; i < 9; i = i + 1) { d.color(format: TextureFormat::R8Unorm); } }
+    if (kind == 2) { d.color(format: TextureFormat::Depth32Float); }
+    if (kind == 3) { d.color(format: TextureFormat::RGBA8Unorm); d.depthStencil(format: TextureFormat::BGRA8Unorm); }
+    if (kind == 4) { for (int32 i = 0; i < 4; i = i + 1) { d.color(format: TextureFormat::RGBA32Float); } }
+    if (kind == 5) { d.emptyColor(); d.emptyColor(); }
+    if (kind == 6) { d.color(format: TextureFormat::RGBA8Unorm); d.sampleCount(count: 16); }
+    if (kind == 7) { d.depthStencil(format: TextureFormat::Depth32FloatStencil8); }
+    if (kind == 8) { d.color(format: TextureFormat::RGBA8Unorm); d.color(format: TextureFormat::Depth16Unorm); }
+    return d;
+}
+
+fn string misrecording(int32 kind) {
+    if (kind < 10) {
+        return kind == 0 ? "a pipeline for another colour format" : kind == 1 ? "a pipeline of another sample count"
+             : kind == 2 ? "a pipeline writing depth, made with depthReadOnly," : kind == 3 ? "a pipeline writing stencil, made with stencilReadOnly,"
+             : kind == 4 ? "a draw and no pipeline" : kind == 5 ? "a pipeline that is invalid"
+             : kind == 6 ? "a vertex buffer in slot 99" : kind == 7 ? "a vertex buffer made without Vertex"
+             : kind == 8 ? "a vertex buffer's range past its end" : "a vertex buffer's offset not a multiple of 4";
+    }
+    if (kind < 20) {
+        return kind == 10 ? "an index buffer made without Index" : kind == 11 ? "an index buffer's offset not a multiple of its format's size"
+             : kind == 12 ? "an index buffer's range past its end" : kind == 13 ? "an indexed draw and no index buffer"
+             : kind == 14 ? "a draw of more indices than its buffer holds" : kind == 15 ? "a buffer that is invalid"
+             : kind == 16 ? "an indirect draw at an offset not a multiple of 4" : kind == 17 ? "an indirect draw from a buffer without Indirect"
+             : kind == 18 ? "an indirect draw past its buffer's end" : "an indirect draw at an offset of 2^64 - 4";
+    }
+    return kind == 20 ? "an indexed indirect draw at an offset of 2^64 - 4" : kind == 21 ? "a bind group at index 99"
+         : kind == 22 ? "a dynamic offset its group has no buffer for" : kind == 23 ? "a bind group that is invalid"
+         : kind == 24 ? "a draw whose group is not set" : kind == 25 ? "a buffer both written and read as vertices"
+         : kind == 26 ? "a draw of more vertices than its buffer holds" : "a draw whose vertex buffer is not set";
+}
+
+// A bundle with one mistake, `misrecording`'s, everything else in it right.
+unsafe fn RenderBundle misrecorded(ref Bench on, int32 kind) {
+    string label = "misrecorded ${kind}";
+    RenderBundleEncoderDescriptor d = plainBundle(label: copy label);
+    if (kind == 2 || kind == 3) {
+        d.depthStencil(format: TextureFormat::Depth24PlusStencil8);
+        d.depthReadOnly(on: kind == 2);
+        d.stencilReadOnly(on: kind == 3);
+    }
+    RenderBundleEncoder e = on.gpu().createRenderBundleEncoder(descriptor: give d);
+
+    // its pipeline
+    if (kind == 0) { e.setPipeline(pipeline: on.gpu().createRenderPipeline(descriptor: drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::BGRA8Unorm))); }
+    else if (kind == 1) {
+        RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::RGBA8Unorm);
+        p.multisampleMut().count = 4;
+        e.setPipeline(pipeline: on.gpu().createRenderPipeline(descriptor: give p));
+    }
+    else if (kind == 2) { e.setPipeline(pipeline: depthPipeline(on: on, writes: true)); }
+    else if (kind == 3) {
+        RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::RGBA8Unorm);
+        DepthStencilState z = DepthStencilState.make(format: TextureFormat::Depth24PlusStencil8, depthWriteEnabled: false, depthCompare: CompareFunction::Always);
+        z.stencilFront.passOp = StencilOperation::Replace;
+        z.stencilBack.passOp = StencilOperation::Replace;
+        p.depthStencil(state: z);
+        e.setPipeline(pipeline: on.gpu().createRenderPipeline(descriptor: give p));
+    }
+    else if (kind == 5) {
+        // a pipeline drawing colour to a depth format, its own error taken by a scope and dropped
+        e.setPipeline(pipeline: quietPipeline(on: on, label: label));
+    }
+    else if (kind == 26 || kind == 27) { e.setPipeline(pipeline: pipelineReading(on: on)); }
+    else if (kind == 24 || kind == 25) {
+        RenderPipeline p = pipelineOf(on: on, wgsl: writingWgsl(), label: copy label);
+        e.setPipeline(pipeline: p);
+        if (kind == 25) {
+            Buffer both = on.emptyBuffer(size: 32, usage: BufferUsage::Storage | BufferUsage::Vertex, label: copy label);
+            BindGroupLayout l = p.getBindGroupLayout(index: 0);
+            e.setBindGroup(index: 0, group: groupOf(on: on, layout: l, buffer: both, size: 32));
+            e.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: give both));
+        }
+    }
+    else if (kind != 4) { e.setPipeline(pipeline: columns(on: on)); }
+
+    // its buffers and groups
+    BufferUsage uses = kind == 6 || kind == 8 || kind == 9 || kind == 26 ? BufferUsage::Vertex
+                     : kind == 11 || kind == 12 || kind == 14 ? BufferUsage::Index
+                     : kind == 16 || kind == 18 || kind == 19 || kind == 20 ? BufferUsage::Indirect | BufferUsage::Index : BufferUsage::CopyDst;
+    if (kind >= 6 && kind != 15 && kind <= 20 || kind == 26) {
+        Buffer b = on.emptyBuffer(size: 32, usage: uses, label: copy label);
+        if (kind == 6) { e.setVertexBuffer(slot: 99, binding: BufferBinding.whole(buffer: copy b)); }
+        if (kind == 7 || kind == 26) { e.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: copy b)); }
+        if (kind == 8) { e.setVertexBuffer(slot: 0, binding: BufferBinding.range(buffer: copy b, offset: 28, size: 12)); }
+        if (kind == 9) { e.setVertexBuffer(slot: 0, binding: BufferBinding.range(buffer: copy b, offset: 2, size: 8)); }
+        if (kind == 10 || kind == 14 || kind == 20) { e.setIndexBuffer(binding: BufferBinding.whole(buffer: copy b), format: IndexFormat::Uint32); }
+        if (kind == 11) { e.setIndexBuffer(binding: BufferBinding.range(buffer: copy b, offset: 6, size: 8), format: IndexFormat::Uint32); }
+        if (kind == 12) { e.setIndexBuffer(binding: BufferBinding.range(buffer: copy b, offset: 0, size: 48), format: IndexFormat::Uint32); }
+        if (kind == 13) { e.drawIndexed(indexCount: 3, instanceCount: 1, firstIndex: 0, baseVertex: 0, firstInstance: 0); }
+        if (kind == 14) { e.drawIndexed(indexCount: 9, instanceCount: 1, firstIndex: 0, baseVertex: 0, firstInstance: 0); }
+        if (kind == 16) { e.drawIndirect(indirectBuffer: b, indirectOffset: 10); }
+        if (kind == 17) { e.drawIndirect(indirectBuffer: b, indirectOffset: 0); }
+        if (kind == 18) { e.drawIndirect(indirectBuffer: b, indirectOffset: 24); }
+        if (kind == 19) { e.drawIndirect(indirectBuffer: b, indirectOffset: 0xFFFFFFFFFFFFFFFC); }
+        if (kind == 20) { e.drawIndexedIndirect(indirectBuffer: b, indirectOffset: 0xFFFFFFFFFFFFFFFC); }
+    }
+    if (kind == 15) { e.setVertexBuffer(slot: 0, binding: BufferBinding.whole(buffer: quietBuffer(on: on, label: label))); }
+    if (kind == 21 || kind == 22) {
+        BindGroup none = on.gpu().createBindGroup(descriptor: BindGroupDescriptor.make(layout: on.gpu().createBindGroupLayout(descriptor: BindGroupLayoutDescriptor.make())));
+        DynamicArray<uint32> offsets = DynamicArray.empty();
+        offsets.add(item: 256);
+        if (kind == 21) { e.setBindGroup(index: 99, group: none); }
+        else { e.setBindGroupWithOffsets(index: 0, group: none, offsets: offsets.view()); }
+    }
+    if (kind == 23) { e.setBindGroup(index: 0, group: quietGroup(on: on, label: label)); }
+    e.draw(vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+    return give e.finish();
+}
+
+// What a scope caught, asked for and dropped: one dropped unasked reports it after all.
+unsafe fn void dropped(ErrorScope caught) { match (give caught.pop()) { case Ok(value: p): { } case Err(error: e): { } }; }
+
+// Invalid objects, their own errors caught by a scope and dropped.
+unsafe fn RenderPipeline quietPipeline(ref Bench on, const ref string label) {
+    ErrorScope caught = on.gpu().pushErrorScope(filter: ErrorFilter::Validation);
+    RenderPipelineDescriptor p = drawing(on: on, wgsl: columnsWgsl(), label: label, format: TextureFormat::Depth32Float);
+    RenderPipeline bad = on.gpu().createRenderPipeline(descriptor: give p);
+    dropped(caught: give caught);
+    return bad;
+}
+unsafe fn Buffer quietBuffer(ref Bench on, const ref string label) {
+    ErrorScope caught = on.gpu().pushErrorScope(filter: ErrorFilter::Validation);
+    Buffer bad = on.emptyBuffer(size: 32, usage: BufferUsage::MapRead | BufferUsage::Vertex, label: copy label);
+    dropped(caught: give caught);
+    return bad;
+}
+unsafe fn BindGroup quietGroup(ref Bench on, const ref string label) {
+    BindGroupLayout l = uniformLayout(on: on, dynamic: false);
+    ErrorScope caught = on.gpu().pushErrorScope(filter: ErrorFilter::Validation);
+    BindGroupDescriptor g = BindGroupDescriptor.make(layout: give l);   // its one binding left out
+    g.label(text: copy label);
+    BindGroup bad = on.gpu().createBindGroup(descriptor: give g);
+    dropped(caught: give caught);
+    return bad;
+}
+
+fn string mismatch(int32 kind) {
+    return kind == 0 ? "of another colour format than its pass's" : kind == 1 ? "of another sample count than its pass's"
+         : kind == 2 ? "with depth in a pass without" : kind == 3 ? "not made with depthReadOnly in a pass holding depth read-only"
+         : "not made with stencilReadOnly in a pass holding stencil read-only";
+}

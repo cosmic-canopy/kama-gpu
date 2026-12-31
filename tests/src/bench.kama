@@ -78,6 +78,8 @@ type resource Bench {
 
     // ---- opening ----
 
+    public unsafe const fn UnsafePtr instanceRaw() { return match (this.instance) { case Some(value: i): i.raw(); case None: null; }; }
+
     // The stages before FIRST: an instance, its adapter, a device.
     public unsafe fn void opening() {
         if (this.stage == 0) { this.open(); }
@@ -222,6 +224,21 @@ type resource Bench {
             bool validation = match (errs.reports()[0].kind()) { case Validation: true; case _: false; };
             if (!validation) { why = "not a validation error: " + this.lastWords; }
             else if (!saying.isEmpty() && !this.lastWords.contains(substring: saying)) { why = "its words do not say '" + saying + "': " + this.lastWords; }
+        }
+        this.verdict(name: name, why: give why);
+        this.next(to: next);
+    }
+
+    // Once QUIET ticks have passed, the channel holds from `least` to `most` validation errors.
+    public unsafe fn void awaitSome(const ref string name, isize least, isize most, int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        if (this.waited < QUIET) { return; }
+        DeviceErrors errs = this.gpu().takeErrors();
+        isize n = errs.reports().length();
+        string why = n >= least && n <= most ? "" : "want ${least} to ${most}; " + reportsSaid(errs: errs);
+        for (isize i = 0; i < n; i = i + 1) {
+            bool validation = match (errs.reports()[i].kind()) { case Validation: true; case _: false; };
+            if (why.isEmpty() && !validation) { why = "not a validation error: " + errs.reports()[i].message(); }
         }
         this.verdict(name: name, why: give why);
         this.next(to: next);

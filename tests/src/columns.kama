@@ -1,0 +1,83 @@
+// What GPU-7's cases draw (indirect.kama and bundles.kama): columns. Instance i covers column i of a SIDE by SIDE target,
+// so what was drawn, how many and which, is read back from one row of texels.
+
+import {
+    std::collections::DynamicArray,
+    gpu::Color, gpu::CommandEncoder, gpu::Buffer, gpu::BufferUsage, gpu::RenderPassDescriptor, gpu::ColorAttachment,
+    gpu::Texture, gpu::TextureDescriptor, gpu::TextureViewDescriptor, gpu::TextureFormat, gpu::TextureUsage,
+    gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState,
+    gpu::Layout, gpu::RenderPipelineDescriptor, gpu::RenderPipeline, gpu::ShaderModule,
+    Bench,
+};
+export { SIDE, columnsWgsl, ten, columns, columnTarget, columnPass, sixIndices, shown, awaitColumns, awaitPattern };
+
+comptime uint32 SIDE = 16;
+comptime uint32 ROW = 256;     // a copied row's bytes: WebGPU's alignment
+
+// Instance i covers column i, of 16, in red.
+fn string columnsWgsl() { return "@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));\n    let p = at[v % 6u];\n    return vec4f((f32(i) + p.x) / 8.0 - 1.0, p.y * 2.0 - 1.0, 0.5, 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
+
+fn DynamicArray<uint32> ten(uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f, uint32 g, uint32 h, uint32 i, uint32 j) {
+    DynamicArray<uint32> list = DynamicArray.empty();
+    list.add(item: a); list.add(item: b); list.add(item: c); list.add(item: d); list.add(item: e);
+    list.add(item: f); list.add(item: g); list.add(item: h); list.add(item: i); list.add(item: j);
+    return list;
+}
+
+unsafe fn RenderPipeline columns(ref Bench on) {
+    ShaderModule m = on.shader(wgsl: columnsWgsl(), label: "columns");
+    RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+    FragmentState f = FragmentState.make(module: give m, entryPoint: "fs");
+    f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+    p.fragment(state: give f);
+    return on.gpu().createRenderPipeline(descriptor: give p);
+}
+unsafe fn Texture columnTarget(ref Bench on) {
+    return on.gpu().createTexture(descriptor: TextureDescriptor.make(width: SIDE, height: SIDE, format: TextureFormat::RGBA8Unorm,
+                                                                     usage: TextureUsage::RenderAttachment | TextureUsage::CopySrc));
+}
+unsafe fn RenderPassDescriptor columnPass(ref Texture target) {
+    RenderPassDescriptor p = RenderPassDescriptor.make();
+    p.color(attachment: ColorAttachment.clearing(view: target.createView(descriptor: TextureViewDescriptor.make()),
+                                                 color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
+    return p;
+}
+unsafe fn Buffer sixIndices(ref Bench on) {
+    return on.buffer(size: 40, usage: BufferUsage::Index | BufferUsage::CopyDst, label: "indices",
+                     words: ten(a: 0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 0, h: 0, i: 0, j: 0));
+}
+
+// The target's texels copied out, for `awaitColumns`, in the commands of `encoder`.
+unsafe fn void shown(ref Bench on, CommandEncoder encoder, ref Texture target) {
+    Buffer texels = on.emptyBuffer(size: cast<uint64>(ROW * SIDE), usage: BufferUsage::MapRead | BufferUsage::CopyDst, label: "columns drawn");
+    encoder.copyTextureToBuffer(texture: target, buffer: texels, width: SIDE, height: SIDE, bytesPerRow: ROW);
+    on.submitted(encoder: give encoder);
+    on.mapped(from: give texels, size: cast<uint64>(ROW * SIDE));
+}
+
+// The columns drawn are the `count` from `from`, and no other.
+unsafe fn void awaitColumns(ref Bench on, const ref string name, uint32 from, uint32 count, int32 next) {
+    string want = "";
+    for (uint32 c = 0; c < SIDE; c = c + 1) { want = want + (c >= from && c < from + count ? "#" : "."); }
+    awaitPattern(on: on, name: name, want: want, next: next);
+}
+
+// The columns drawn are those `want` shows as `#`, one character a column.
+unsafe fn void awaitPattern(ref Bench on, const ref string name, const ref string want, int32 next) {
+    match (on.readDone()) {
+        case None: { return; }
+        case Some(value: said): {
+            string why = copy said;
+            if (why.isEmpty()) {
+                string seen = "";
+                for (uint32 c = 0; c < SIDE; c = c + 1) {
+                    bool there = on.word32(index: cast<isize>(c)) != 0;
+                    seen = seen + (there ? "#" : ".");
+                }
+                if (seen != want) { why = "the columns drawn are ${seen}"; }
+            }
+            on.verdict(name: name, why: give why);
+            on.next(to: next);
+        }
+    };
+}

@@ -25,6 +25,7 @@ int64_t gputests_heap_in_use(void) { return -1; }
 
 #if defined(__EMSCRIPTEN__)
 int64_t gputests_command_buffers_kept(void *instance) { (void)instance; return -1; }
+int64_t gputests_objects_kept(void *instance) { (void)instance; return -1; }
 int64_t gputests_private_bytes(void) { return -1; }
 #include <webgpu/webgpu.h>
 int32_t gputests_wgpu_native_major(void) { return -1; }
@@ -44,6 +45,17 @@ int64_t gputests_command_buffers_kept(void *instance) {
     memset(&r, 0, sizeof r);
     wgpuGenerateReport((WGPUInstance)instance, &r);
     return (int64_t)r.hub.commandBuffers.numKeptFromUser;
+}
+int64_t gputests_objects_kept(void *instance) {
+    if (instance == NULL) return -1;
+    WGPUGlobalReport r;
+    memset(&r, 0, sizeof r);
+    wgpuGenerateReport((WGPUInstance)instance, &r);
+    const WGPUHubReport *h = &r.hub;
+    return (int64_t)(h->pipelineLayouts.numKeptFromUser + h->shaderModules.numKeptFromUser + h->bindGroupLayouts.numKeptFromUser
+                     + h->bindGroups.numKeptFromUser + h->renderBundles.numKeptFromUser + h->renderPipelines.numKeptFromUser
+                     + h->computePipelines.numKeptFromUser + h->querySets.numKeptFromUser + h->buffers.numKeptFromUser
+                     + h->textures.numKeptFromUser + h->textureViews.numKeptFromUser + h->samplers.numKeptFromUser);
 }
 
 #if defined(_WIN32)

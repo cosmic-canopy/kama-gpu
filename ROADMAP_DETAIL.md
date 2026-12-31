@@ -122,24 +122,10 @@ a layout read from the shader (`Layout::Auto`) does not say, so the row decides 
 kinds from the WGSL or states the gap for auto layouts. The second needs the shader's workgroup storage, which only
 its WGSL says. Measured when the row starts: what wgpu-native does with a workgroup size past the limits.
 
-<a id="queries"></a>
-## GPU-6: queries and timestamps
-
-Query sets, occlusion queries, timestamp queries (the `TimestampQuery` feature) and their resolve into a buffer.
-Timestamps written inside a pass are webgpu.h's on the web and `wgpu.h`'s natively (`WriteTimestamp`). Done: a pass's
-GPU time measured on both legs, and an occlusion count read back.
-
-<a id="indirect"></a>
-## GPU-7: indirect draws and dispatches, and render bundles
-
-`drawIndirect`, `drawIndexedIndirect`, `dispatchWorkgroupsIndirect` and render bundles. `MultiDrawIndirect` is declared
-differently by the web's webgpu.h and wgpu-native's `wgpu.h`, so the bindings leave it out today. This row decides
-whether the safe API offers it, and how, on each leg.
-
 <a id="the-rest"></a>
 ## GPU-8: the rest of webgpu.h
 
-COVERAGE.md's remaining rows, once GPU-5 to GPU-7 have taken theirs:
+COVERAGE.md's remaining rows, once GPU-5 has taken its own:
 - the copies: buffer to texture and texture to texture, each from WebGPU's description, and `copyTextureToBuffer`
   taking it too in place of its narrow call (`writeTexture` and its two descriptions, AGENTS.gpu.md item 14, and
   `copyBufferToBuffer`, item 19, came forward from this row);
@@ -182,7 +168,9 @@ shaders), and this row follows its answer.
 - **A native feature is offered as a device feature,** which the library's techniques read to pick a method, so a
   missing one never stops a program. Among them, all reachable in v29:
   - binding arrays;
-  - multi-draw indirect with a count;
+  - multi-draw indirect, with a count or without. The web's webgpu.h and wgpu-native's `wgpu.h` declare
+    `MultiDrawIndirect` differently, and WebGPU itself has none, so the bindings leave it out today;
+  - a timestamp written inside a pass (`WriteTimestamp`), which WebGPU does not have;
   - 64-bit atomics;
   - multiview;
   - subgroups.
@@ -255,4 +243,9 @@ release on wgpu 30 or later is out:
 - a new query set is no longer written once natively, `write_each_query` going, since wgpu 30 resolves a query nothing
   wrote to 0 (its #9664; [AGENTS.gpu.md](AGENTS.gpu.md) item 21). wgpu 31 writes a pass's beginning timestamp before its
   work on Vulkan (its #10837);
+- render bundles are no longer tried out natively once it is on wgpu 31, whose bundles report what they refuse to the
+  device (wgpu-core 31's `device/global.rs`, read on 2026-12-30; [AGENTS.gpu.md](AGENTS.gpu.md) item 23): the facts'
+  `abort-bundleencoder` and `abort-bundlefinish` turn red, and the seam's trial goes with `bundlelast`. wgpu-native's PR
+  #659, opened that day, moves it to 31.0.1. The stencil reference the package sets before a bundle stays: 31 has the
+  same fault;
 - the other facts that pin a wgpu-native gap are read again on it.

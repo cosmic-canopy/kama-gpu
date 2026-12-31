@@ -68,7 +68,12 @@ import {
     gpu::native::requestDeviceOf, gpu::native::deviceRequestPoll, gpu::native::deviceRequestConsumed,
     gpu::native::deviceRequestTakeDevice, gpu::native::deviceRequestMessage, gpu::native::deviceRequestDrop,
     gpu::native::mapAsync, gpu::native::mapPoll, gpu::native::mapMessage, gpu::native::mapDrop, gpu::native::mapBytes,
-    gpu::native::stateKeep, gpu::native::readOnlyHeld, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass, gpu::native::quietBegin, gpu::native::quietEnd,
+    gpu::native::stateKeep, gpu::native::readOnlyHeld, gpu::native::queueSubmitChecked, gpu::native::refuseOn, gpu::native::refuseInPass,
+    gpu::native::bundleBegin, gpu::native::bundleSetPipeline, gpu::native::bundleSetBindGroup, gpu::native::bundleSetVertexBuffer,
+    gpu::native::bundleSetIndexBuffer, gpu::native::bundleDraw, gpu::native::bundleDrawIndexed, gpu::native::bundleDrawIndirect,
+    gpu::native::bundleDrawIndexedIndirect, gpu::native::bundleRefuse, gpu::native::bundleFinish, gpu::native::bundleDrop,
+    gpu::native::WGPURenderBundleEncoderDescriptor, gpu::native::renderBundleAddRef, gpu::native::renderBundleRelease,
+    gpu::native::renderPassEncoderExecuteBundles, gpu::native::quietBegin, gpu::native::quietEnd,
     gpu::native::samplerAddRef, gpu::native::samplerRelease, gpu::native::deviceCreateSampler,
     gpu::native::WGPUSamplerDescriptor, gpu::native::WGPUAddressMode, gpu::native::WGPUFilterMode,
     gpu::native::WGPUMipmapFilterMode, gpu::native::WGPUCompareFunction,
@@ -154,6 +159,7 @@ export {
     ComputeState, ComputePipelineDescriptor, ComputePipeline, ComputePassDescriptor, ComputePass,
     ComputePipelineRequest, ComputePipelineStatus,
     QuerySet, QuerySetDescriptor, QueryType, PassTimestampWrites,
+    RenderBundleEncoderDescriptor, RenderBundleEncoder, RenderBundle,
 };
 
 comptime int32 MESSAGE_BYTES = 512;
@@ -1327,6 +1333,56 @@ type resource Device implements Copyable<This>(bare: give) {
         return QuerySet.fromDevice(raw: raw, block: this.hold.raw());
     }
 
+    // An encoder for a render bundle in passes of `descriptor`'s formats (WebGPU's `createRenderBundleEncoder`; GPU-7).
+    // What WebGPU refuses of them is reported here, and the encoder is invalid: it records nothing, and its `finish()`
+    // is refused too. A format whose feature the device was not given is refused in the package's words, where a browser
+    // throws (decision 9).
+    public unsafe fn RenderBundleEncoder createRenderBundleEncoder(RenderBundleEncoderDescriptor descriptor) {
+        string what = "the render bundle encoder '" + descriptor.labelled + "'";
+        string refused = "";
+        DynamicArray<int32> colors = DynamicArray.empty();
+        for (isize i = 0; i < descriptor.colorList.length(); i = i + 1) {
+            match (descriptor.colorList[i]) {
+                case Some(value: f): {
+                    colors.add(item: f.value());
+                    if (refused.isEmpty()) { refused = this.formatRefusal(format: f, what: what); }
+                }
+                case None: { colors.add(item: 0); }   // WGPUTextureFormat_Undefined: no attachment there
+            };
+        }
+        WGPURenderBundleEncoderDescriptor d = WGPURenderBundleEncoderDescriptor.zero();
+        d.label = labelOf(text: descriptor.labelled);
+        d.sampleCount = descriptor.samples;
+        d.depthReadOnly = descriptor.depthKept ? 1 : 0;
+        d.stencilReadOnly = descriptor.stencilKept ? 1 : 0;
+        bool depth = false;
+        bool stencil = false;
+        match (descriptor.depthStencilForm) {
+            case Some(value: f): {
+                d.depthStencilFormat = f.value();
+                depth = hasDepth(format: f);
+                stencil = hasStencil(format: f);
+                if (refused.isEmpty()) { refused = this.formatRefusal(format: f, what: what); }
+            }
+            case None: { }
+        };
+        if (refused.isEmpty()) {
+            d.colorFormatCount = cast<usize>(colors.length());
+            d.colorFormats = colors.length() > 0 ? cast<UnsafePtr>(colors.dataPtr()) : null;
+        } else {
+            // an encoder of no attachment, which WebGPU refuses: invalid, as the refused call's would be
+            this.refuse(words: refused);
+            d.depthStencilFormat = 0;
+            d.sampleCount = 1;
+        }
+        UnsafePtr raw = bundleBegin(device: this.handle, state: this.hold.raw(), descriptor: cast<UnsafePtr>(addr(of: d)),
+                                    hasDepth: depth, hasStencil: stencil, refused: !refused.isEmpty());
+        string named = copy descriptor.labelled;
+        return RenderBundleEncoder.fromDevice(raw: raw, block: this.hold.raw(), label: give named,
+                                              depthKept: descriptor.depthKept || !depth,
+                                              stencilKept: descriptor.stencilKept || !stencil);
+    }
+
     // A sampler as `descriptor` describes it (WebGPU's `createSampler`; AGENTS.gpu.md item 12, decision 8). A LOD clamp
     // that is not a number, or infinite, is refused as a validation error in the package's words, where a browser would
     // throw and end the program, and the sampler handed back is invalid, as a refused one is (decision 9); a +inf
@@ -1355,18 +1411,19 @@ type resource Device implements Copyable<This>(bare: give) {
         string refused = this.pipelineRefusal(descriptor: descriptor);
         bool depthWritten = writesDepthOf(descriptor: descriptor);
         bool stencilWritten = writesStencilOf(descriptor: descriptor);
+        bool referenceRead = readsReferenceOf(descriptor: descriptor);
         LoweredPipeline lowered = LoweredPipeline.fromDescription(descriptor: descriptor);
         if (refused.isEmpty()) {
             UnsafePtr raw = deviceCreateRenderPipeline(device: this.handle, descriptor: lowered.pointer());
             return RenderPipeline.fromDevice(raw: raw, block: this.hold.raw(), writesDepth: depthWritten,
-                                             writesStencil: stencilWritten);
+                                             writesStencil: stencilWritten, readsReference: referenceRead);
         }
         this.refuse(words: refused);
         quietBegin(device: this.handle);
         UnsafePtr substitute = deviceCreateRenderPipeline(device: this.handle, descriptor: lowered.substitutePointer());
         quietEnd(device: this.handle);
         return RenderPipeline.fromDevice(raw: substitute, block: this.hold.raw(), writesDepth: depthWritten,
-                                         writesStencil: stencilWritten);
+                                         writesStencil: stencilWritten, readsReference: referenceRead);
     }
 
     // A render pipeline made asynchronously (WebGPU's `createRenderPipelineAsync`; AGENTS.gpu.md item 12, decision 2),
@@ -1391,7 +1448,8 @@ type resource Device implements Copyable<This>(bare: give) {
                                      vertexStage: descriptor.vertexState.shader.compilationInfo(),
                                      fragmentStage: give fragmentStage, pool: copy this.pool,
                                      writesDepth: writesDepthOf(descriptor: descriptor),
-                                     writesStencil: writesStencilOf(descriptor: descriptor));
+                                     writesStencil: writesStencilOf(descriptor: descriptor),
+                                     readsReference: readsReferenceOf(descriptor: descriptor));
     }
 
     // A compute pipeline as `descriptor` describes it (WebGPU's `createComputePipeline`; GPU-5). It is handed back at
@@ -2522,7 +2580,9 @@ type resource BufferBinding {
     friend BindGroupDescriptor::raw[buffer, offset, size];
     friend BindGroupDescriptor::refusal[size];
     friend RenderPass::setVertexBuffer[buffer, offset, size];
+    friend RenderBundleEncoder::setVertexBuffer[buffer, offset, size];
     friend RenderPass::setIndexBuffer[buffer, offset, size];
+    friend RenderBundleEncoder::setIndexBuffer[buffer, offset, size];
 
     // The whole buffer.
     public ctor whole(Buffer buffer) {
@@ -3286,6 +3346,7 @@ type resource RenderPipelineDescriptor {
     friend Device::createRenderPipelineAsync[...];
     friend writesDepthOf[depthState];                     // what a pass holding an aspect read-only refuses (item 13)
     friend writesStencilOf[depthState, primitiveState];
+    friend readsReferenceOf[depthState];
 
     public ctor make(Layout layout, VertexState vertex) {
         this.layoutChoice = give layout;
@@ -3582,18 +3643,21 @@ type resource RenderPipeline implements Copyable<This>(bare: give) {
     // attachment's place checks itself (AGENTS.gpu.md item 13); false for one adopted, which the package never saw made
     bool writesDepth = false;
     bool writesStencil = false;
+    bool readsReference = false;   // its stencil test or its writes read the pass's reference (RenderPass.executeBundles)
 
     friend Device::createRenderPipeline[fromDevice];
+    friend RenderBundleEncoder::setPipeline[readsReference];
     friend RenderPipelineRequest::poll[fromDevice];
     friend RenderPass::setPipeline[writesDepth, writesStencil];
 
     // One made elsewhere; it takes over one reference, and holds no device state.
     public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
-    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, bool writesDepth, bool writesStencil) {
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, bool writesDepth, bool writesStencil, bool readsReference) {
         this.handle = raw;
         this.hold = StateHold.make(block: block);
         this.writesDepth = writesDepth;
         this.writesStencil = writesStencil;
+        this.readsReference = readsReference;
     }
     public unsafe ctor copy(ref RenderPipeline source) {
         this.handle = source.handle;
@@ -3601,6 +3665,7 @@ type resource RenderPipeline implements Copyable<This>(bare: give) {
         this.hold = copy source.hold;
         this.writesDepth = source.writesDepth;
         this.writesStencil = source.writesStencil;
+        this.readsReference = source.readsReference;
     }
     public unsafe const fn UnsafePtr raw() { return this.handle; }
 
@@ -3634,6 +3699,19 @@ fn bool writesStencilOf(const ref RenderPipelineDescriptor descriptor) {
         case None: { return false; }
     };
 }
+
+// Whether the pass's stencil reference is read: by a face's test, or by a Replace (wgpu's `StencilState::needs_ref_value`).
+fn bool readsReferenceOf(const ref RenderPipelineDescriptor descriptor) {
+    return match (descriptor.depthState) {
+        case Some(value: s): faceReads(face: s.stencilFront) || faceReads(face: s.stencilBack);
+        case None: false;
+    };
+}
+fn bool faceReads(StencilFaceState face) {
+    bool tests = match (face.compare) { case Always: false; case Never: false; case _: true; };
+    return tests || replaces(op: face.failOp) || replaces(op: face.depthFailOp) || replaces(op: face.passOp);
+}
+fn bool replaces(StencilOperation op) { return match (op) { case Replace: true; case _: false; }; }
 
 // Whether a face's stencil changes on any outcome of its test.
 fn bool changesStencil(StencilFaceState face) {
@@ -3941,12 +4019,13 @@ type resource RenderPipelineRequest {
     Shared<CompilePool> pool;                      // natively, the isolates compiling it, held while it is pending
     bool writesDepth;                              // the pipeline's, as its descriptor describes it (item 13)
     bool writesStencil;
+    bool readsReference;
 
     friend Device::createRenderPipelineAsync[start];
 
     unsafe ctor start(UnsafePtr slot, UnsafePtr block, CompilationRequest vertexStage,
                       Optional<CompilationRequest> fragmentStage, Shared<CompilePool> pool, bool writesDepth,
-                      bool writesStencil) {
+                      bool writesStencil, bool readsReference) {
         this.slot = slot;
         this.hold = StateHold.make(block: block);
         this.vertexStage = give vertexStage;
@@ -3954,6 +4033,7 @@ type resource RenderPipelineRequest {
         this.pool = give pool;
         this.writesDepth = writesDepth;
         this.writesStencil = writesStencil;
+        this.readsReference = readsReference;
     }
 
     // Pending until the pipeline is made; then Ready with it, each poll a new reference, or Failed with WebGPU's reason,
@@ -3965,7 +4045,7 @@ type resource RenderPipelineRequest {
             return RenderPipelineStatus::Ready(pipeline: RenderPipeline.fromDevice(raw: pipelineHandle(slot: this.slot),
                                                                          block: this.hold.raw(),
                                                                          writesDepth: this.writesDepth,
-                                                                         writesStencil: this.writesStencil));
+                                                                         writesStencil: this.writesStencil, readsReference: this.readsReference));
         }
         CompilationStatus v = this.vertexStage.poll();
         bool vertexPending = match (v) { case Pending: true; case _: false; };
@@ -4539,6 +4619,40 @@ type resource RenderPass {
                                         width: u31Of(n: width), height: u31Of(n: height));
     }
 
+    // Draw what each of `bundles` recorded, in order (WebGPU's `executeBundles`; GPU-7). Each must have been made for this
+    // pass's formats and sample count, and hold read-only whatever the pass does. The pass's pipeline, bind groups and
+    // buffers are unset after, as WebGPU has it: set them again before a draw of the pass's own. An invalid bundle is
+    // refused at the encoder's `finish()`, on every leg.
+    public unsafe fn void executeBundles(const ref DynamicArray<RenderBundle> bundles) {
+        DynamicArray<UnsafePtr> handles = DynamicArray.empty();
+        for (isize i = 0; i < bundles.length(); i = i + 1) {
+            if (bundles[i].raw() == null) {   // natively, one that was refused
+                this.refuse(words: this.named() + " executes " + bundles[i].named() + ", which is invalid: WebGPU refuses it");
+                return;
+            }
+            if (this.depthHeld && !bundles[i].depthKept) {
+                this.refuse(words: this.named() + " holds its depth read-only, and " + bundles[i].named() + " was not made with depthReadOnly: WebGPU refuses it");
+                return;
+            }
+            if (this.stencilHeld && !bundles[i].stencilKept) {
+                this.refuse(words: this.named() + " holds its stencil read-only, and " + bundles[i].named() + " was not made with stencilReadOnly: WebGPU refuses it");
+                return;
+            }
+            handles.add(item: bundles[i].raw());
+        }
+        // wgpu, natively and in Firefox, gives the GPU the pass's stencil reference as a pipeline reading it is set in the
+        // pass and not in a bundle, whose draws then test against 0 (Firefox's bug 2101429): so the first one the bundles
+        // set is set here before them. A bundle leaves the pass no pipeline, so nothing else sees it.
+        for (isize i = 0; i < bundles.length(); i = i + 1) {
+            match (bundles[i].tested) {
+                case Some(value: p): { renderPassEncoderSetPipeline(renderPassEncoder: this.pass.raw(), pipeline: p.raw()); break; }
+                case None: { }
+            };
+        }
+        renderPassEncoderExecuteBundles(renderPassEncoder: this.pass.raw(), bundleCount: cast<usize>(handles.length()),
+                                        bundles: cast<UnsafePtr>(handles.dataPtr()));
+    }
+
     // The reference a stencil test compares against, and a Replace writes (WebGPU's `setStencilReference`).
     public unsafe fn void setStencilReference(uint32 reference) {
         renderPassEncoderSetStencilReference(renderPassEncoder: this.pass.raw(), reference: reference);
@@ -4565,6 +4679,169 @@ type resource RenderPass {
         renderPassEncoderEnd(renderPassEncoder: this.pass.raw());
         return give this.encoder;
     }
+}
+
+// ---- render bundles (GPU-7; AGENTS.gpu.md item 23) ---------------------------------------------------------------------
+
+// WebGPU's `GPURenderBundleEncoderDescriptor`: the formats of the passes its bundle is executed in, their colour
+// attachments in order, any of them left empty, and their depth-stencil attachment; their sample count, 1 by default;
+// whether it leaves depth and stencil as they are, which a pass holding either read-only needs; and a label, which the
+// bundle takes too.
+type resource RenderBundleEncoderDescriptor {
+    DynamicArray<Optional<TextureFormat>> colorList;
+    Optional<TextureFormat> depthStencilForm = Optional::None;
+    uint32 samples = 1;
+    bool depthKept = false;
+    bool stencilKept = false;
+    string labelled = "";
+
+    friend Device::createRenderBundleEncoder[...];
+
+    public ctor make() { this.colorList = DynamicArray.empty(); }
+    // The next colour attachment's format.
+    public fn void color(TextureFormat format) { this.colorList.add(item: Optional::Some(value: format)); }
+    // The next colour attachment left empty, as the pass's.
+    public fn void emptyColor() { this.colorList.add(item: Optional::None); }
+    public fn void depthStencil(TextureFormat format) { this.depthStencilForm = Optional::Some(value: format); }
+    public fn void sampleCount(uint32 count) { this.samples = count; }
+    // No pipeline in the bundle writes depth, or stencil, and it may be executed in a pass that holds it read-only.
+    public fn void depthReadOnly(bool on) { this.depthKept = on; }
+    public fn void stencilReadOnly(bool on) { this.stencilKept = on; }
+    public fn void label(string text) { this.labelled = give text; }
+}
+
+// A render bundle being recorded (WebGPU's `GPURenderBundleEncoder`): a pass's own setting and drawing calls, and
+// nothing else of a pass. What WebGPU refuses of them is reported at `finish()`. Natively each call is tried in a render
+// pass that is never submitted, since wgpu-native v29 ends the program on a bundle it refuses (csrc/gpuseam.c), so
+// making a bundle costs there about what recording its draws twice does. It has no `raw`: a call made past it would not
+// be tried.
+type resource RenderBundleEncoder {
+    UnsafePtr handle;
+    StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+    string labelled = "";
+    bool depthKept = false;
+    bool stencilKept = false;
+    Optional<RenderPipeline> tested = Optional::None;   // the first set that reads the pass's stencil reference
+
+    friend Device::createRenderBundleEncoder[fromDevice];
+
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, string label, bool depthKept, bool stencilKept) {
+        this.handle = raw;
+        this.hold = StateHold.make(block: block);
+        this.labelled = give label;
+        this.depthKept = depthKept;
+        this.stencilKept = stencilKept;
+    }
+
+    // As a pass's `setPipeline`.
+    public unsafe fn void setPipeline(const ref RenderPipeline pipeline) {
+        if (this.tested.isNone() && pipeline.readsReference) { this.tested = Optional::Some(value: copy pipeline); }
+        bundleSetPipeline(bundle: this.handle, pipeline: pipeline.raw());
+    }
+
+    // As a pass's `setBindGroup` and `setBindGroupWithOffsets`, an index at 2^31 or above clamped.
+    public unsafe fn void setBindGroup(uint32 index, const ref BindGroup group) {
+        bundleSetBindGroup(bundle: this.handle, index: u31Of(n: index), group: group.raw(), count: 0, offsets: null);
+    }
+    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
+        bundleSetBindGroup(bundle: this.handle, index: u31Of(n: index), group: group.raw(), count: cast<usize>(offsets.length()),
+                           offsets: offsets.dataPtr());
+    }
+
+    // As a pass's `setVertexBuffer` and `setIndexBuffer`, their numbers clamped alike.
+    public unsafe fn void setVertexBuffer(uint32 slot, const ref BufferBinding binding) {
+        bundleSetVertexBuffer(bundle: this.handle, slot: u31Of(n: slot), buffer: binding.buffer(), offset: binding.offset(), size: binding.size());
+    }
+    public unsafe fn void setIndexBuffer(const ref BufferBinding binding, IndexFormat format) {
+        bundleSetIndexBuffer(bundle: this.handle, buffer: binding.buffer(), format: indexFormatValue(f: format),
+                             offset: binding.offset(), size: binding.size());
+    }
+
+    // As a pass's `draw` and `drawIndexed`: on the web alone a count of 2^31 or more is refused, at `finish()`.
+    public unsafe fn void draw(uint32 vertexCount, uint32 instanceCount, uint32 firstVertex, uint32 firstInstance) {
+        if (hugeOnThisLeg(n: vertexCount) || hugeOnThisLeg(n: instanceCount)) {
+            this.refuse(words: "the render bundle '" + this.labelled + "' draws ${vertexCount} vertices of ${instanceCount} instances, a count of 2^31 or more, which emdawnwebgpu cannot hand a browser");
+            return;
+        }
+        bundleDraw(bundle: this.handle, vertexCount: vertexCount, instanceCount: instanceCount, firstVertex: firstVertex, firstInstance: firstInstance);
+    }
+    public unsafe fn void drawIndexed(uint32 indexCount, uint32 instanceCount, uint32 firstIndex, int32 baseVertex,
+                                      uint32 firstInstance) {
+        if (hugeOnThisLeg(n: indexCount) || hugeOnThisLeg(n: instanceCount)) {
+            this.refuse(words: "the render bundle '" + this.labelled + "' draws ${indexCount} indices of ${instanceCount} instances, a count of 2^31 or more, which emdawnwebgpu cannot hand a browser");
+            return;
+        }
+        bundleDrawIndexed(bundle: this.handle, indexCount: indexCount, instanceCount: instanceCount, firstIndex: firstIndex,
+                          baseVertex: baseVertex, firstInstance: firstInstance);
+    }
+
+    // As a pass's `drawIndirect` and `drawIndexedIndirect`, what WebGPU refuses of them reported at this `finish()`.
+    public unsafe fn void drawIndirect(const ref Buffer indirectBuffer, uint64 indirectOffset) {
+        bundleDrawIndirect(bundle: this.handle, buffer: indirectBuffer.raw(), offset: inRange(v: indirectOffset));
+    }
+    public unsafe fn void drawIndexedIndirect(const ref Buffer indirectBuffer, uint64 indirectOffset) {
+        bundleDrawIndexedIndirect(bundle: this.handle, buffer: indirectBuffer.raw(), offset: inRange(v: indirectOffset));
+    }
+
+    unsafe fn void refuse(const ref string words) {
+        bundleRefuse(bundle: this.handle, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+    }
+
+    // The bundle, the encoder spent (WebGPU's `finish`). An error the recording made is reported here, to the device's
+    // channel or the innermost scope that catches it, and the bundle is invalid.
+    public unsafe give fn RenderBundle finish() {
+        UnsafePtr made = bundleFinish(bundle: this.handle);
+        string named = copy this.labelled;
+        return RenderBundle.fromDevice(raw: made, block: this.hold.raw(), label: give named, depthKept: this.depthKept,
+                                       stencilKept: this.stencilKept, tested: copy this.tested);
+    }
+
+    unsafe ~RenderBundleEncoder() { bundleDrop(bundle: this.handle); }
+}
+
+// Draws recorded once, to execute in any number of passes (WebGPU's `GPURenderBundle`). It holds what it draws with. A
+// copy shares it.
+type resource RenderBundle implements Copyable<This>(bare: give) {
+    UnsafePtr handle;                     // natively null where it was refused
+    StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+    string labelled = "";
+    bool depthKept = false;               // it writes no depth, by its making or for want of one, and so with stencil
+    bool stencilKept = false;
+    Optional<RenderPipeline> tested = Optional::None;   // the first it sets that reads the pass's stencil reference
+
+    friend RenderBundleEncoder::finish[fromDevice];
+    friend RenderPass::executeBundles[named, depthKept, stencilKept, tested];
+
+    // One made elsewhere, and whether it was made with `depthReadOnly` and `stencilReadOnly`, which the handle does not
+    // tell; it takes over one reference, and holds no device state. Nor does it tell which pipelines are in it, so natively
+    // and in Firefox a stencil test in one is against 0 (RenderPass.executeBundles).
+    public unsafe ctor adopt(UnsafePtr raw, bool depthReadOnly, bool stencilReadOnly) {
+        this.handle = raw;
+        this.depthKept = depthReadOnly;
+        this.stencilKept = stencilReadOnly;
+    }
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block, string label, bool depthKept, bool stencilKept, Optional<RenderPipeline> tested) {
+        this.handle = raw;
+        this.hold = StateHold.make(block: block);
+        this.labelled = give label;
+        this.depthKept = depthKept;
+        this.stencilKept = stencilKept;
+        this.tested = give tested;
+    }
+    public unsafe ctor copy(ref RenderBundle source) {
+        this.handle = source.handle;
+        if (this.handle != null) { renderBundleAddRef(renderBundle: this.handle); }
+        this.hold = copy source.hold;
+        this.labelled = copy source.labelled;
+        this.depthKept = source.depthKept;
+        this.stencilKept = source.stencilKept;
+        this.tested = copy source.tested;
+    }
+    // Natively null where the bundle was refused, since wgpu-native cannot make an invalid one.
+    public unsafe const fn UnsafePtr raw() { return this.handle; }
+    const fn string named() { return "the render bundle '" + this.labelled + "'"; }
+
+    unsafe ~RenderBundle() { if (this.handle != null) { renderBundleRelease(renderBundle: this.handle); } }
 }
 
 // WebGPU's `GPUComputePassDescriptor`: its timestamps, and a label, which Dawn's words name the pass by.
