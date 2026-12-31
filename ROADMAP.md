@@ -28,11 +28,15 @@ The render pipeline set and the fallback adapter are built ([SPEC.md](SPEC.md); 
 ([AGENTS.gpu.md](AGENTS.gpu.md) item 14), DXC natively on Windows was filed and built for its tone-mapping goldens
 (item 16), and the lost-device check that kept memory at every submit natively was fixed (item 18). Compute comes
 next, at kyoten's owner's word (2026-11-27): `@kama/graphics`' engine surface, its GFX-21, uploads an engine's changed
-records through a compute scatter. The next row below that it pulls moves up here when it does.
+records through a compute scatter. GPU-6 and GPU-7 come next, in one release (kyoten's owner, 2026-12-30): its GFX-2
+culls a scene in compute, on indirect draws, once a pass's GPU time can be read. The next row below that it pulls moves
+up here when it does.
 
 | id | item | why |
 |---|---|---|
 | GPU-5 | **Compute**: compute pipelines and passes, storage buffers and storage textures | [detail](ROADMAP_DETAIL.md#compute) |
+| GPU-6 | *Claimed: the Linux box, 2026-12-30.* **Queries and timestamps**: query sets, occlusion queries, timestamps and their resolve | [detail](ROADMAP_DETAIL.md#queries) |
+| GPU-7 | *Claimed: the Linux box, 2026-12-30.* **Indirect draws and dispatches, and render bundles** | [detail](ROADMAP_DETAIL.md#indirect) |
 
 ## LATER: the rest of webgpu.h before 1.0
 
@@ -40,8 +44,6 @@ records through a compute scatter. The next row below that it pulls moves up her
 |---|---|---|
 | GPU-18 | **A lost device's surface never ends the program**: natively a frame acquired on a lost device reaches wgpu-native's panic, a gap the lost-device fix of 2026-11-14 left; each surface call after a loss answers instead | [detail](ROADMAP_DETAIL.md#lost-surface) |
 | GPU-20 | **What a dispatch or a draw takes natively that WebGPU refuses**: two writable bindings of one buffer overlapping, and workgroup memory past maxComputeWorkgroupStorageSize, both taken by wgpu-native and Firefox's wgpu, refused by Dawn (decision 10) | [detail](ROADMAP_DETAIL.md#dispatch-parity) |
-| GPU-6 | **Queries and timestamps**: query sets, occlusion queries, timestamps and their resolve | [detail](ROADMAP_DETAIL.md#queries) |
-| GPU-7 | **Indirect draws and dispatches, and render bundles** | [detail](ROADMAP_DETAIL.md#indirect) |
 | GPU-8 | **The rest of webgpu.h**, from COVERAGE.md's uncalled rows: the buffer and texture copies, mapped writes, labels and debug groups, external textures, WGSL language features | [detail](ROADMAP_DETAIL.md#the-rest) |
 | GPU-9 | **A safe destroy** for buffers, textures, query sets and devices, its form decided when the row comes up | [detail](ROADMAP_DETAIL.md#destroy) |
 | GPU-10 | **wgpu-native's own extensions** (`wgpu.h`), as `@kama/graphics`' design pass decided: native features offered as device features, and ray tracing and mesh shaders through wgpu-native PR #630, pinned until it merges | [detail](ROADMAP_DETAIL.md#extensions) |
