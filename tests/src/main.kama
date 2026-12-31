@@ -30,10 +30,10 @@ import {
     gpu::DeviceErrors, gpu::GpuErrorReport, gpu::GpuErrorKind, gpu::DeviceLoss, gpu::LossReason,
     gpu::ErrorFilter, gpu::ErrorScope, gpu::ScopePop, gpu::PopStatus,
     gpu::Surface, gpu::SurfaceTexture, gpu::SurfaceError, gpu::SurfaceCapabilities, gpu::SurfaceConfig,
-    gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError,
+    gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError, gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
     addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
-    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, sameInfo,
+    ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, sameInfo,
 };
 
 comptime uint32 SIDE = 64;
@@ -596,7 +596,7 @@ type resource Check implements App {
     Optional<Queue> queue = Optional::None;
     Optional<Buffer> readback = Optional::None;
     Optional<BufferRead> read = Optional::None;
-    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 done
+    int32 stage = 0;     // 0 awaiting the adapters, 1 the devices, 2 the map, 3 the surface cases, 4 the error cases, 5 the shader cases, 6 the binding cases, 7 the pipeline cases, 8 the pass cases, 9 the fallback cases, 10 the lost-device cases, 11 the upload cases, 12 the kept-memory cases, 13 the compute cases, 14 the query cases, 15 done
     Optional<SurfaceRun> surfaces = Optional::None;
     Optional<ErrorRun> errorRun = Optional::None;
     Optional<ShaderRun> shaderRun = Optional::None;
@@ -608,6 +608,7 @@ type resource Check implements App {
     Optional<UploadRun> uploadRun = Optional::None;
     Optional<KeptRun> keptRun = Optional::None;
     Optional<ComputeRun> computeRun = Optional::None;
+    Optional<QueryRun> queryRun = Optional::None;
     Instant began = monotonicNow();
     int32 runs = 0;
     int32 failures = 0;
@@ -681,7 +682,8 @@ type resource Check implements App {
         if (this.stage == 11) { this.uploadStep(); }
         if (this.stage == 12) { this.keptStep(); }
         if (this.stage == 13) { this.computeStep(); }
-        if (this.stage == 14) { return this.finish(); }
+        if (this.stage == 14) { this.queryStep(); }
+        if (this.stage == 15) { return this.finish(); }
         return 1;
     }
 
@@ -857,6 +859,23 @@ type resource Check implements App {
         pending.verdicts().clear();
         this.computeRun = Optional::Some(value: give pending);
         if (done) { this.computeRun = Optional::None; this.stage = 14; }
+    }
+
+    // GPU-6's query cases (tests/src/queries.kama), a step this tick, their verdicts reported here.
+    unsafe fn void queryStep() {
+        Optional<QueryRun> taken = replace(place: this.queryRun, with: Optional::None);
+        QueryRun pending = match (give taken) { case Some(value: r): give r; case None: QueryRun.make(adapterOptional: adapterOptional()); };
+        bool done = pending.step();
+        isize i = 0;
+        while (i < pending.verdicts().count()) {
+            string name = pending.verdicts().nameAt(at: i);
+            string why = pending.verdicts().whyAt(at: i);
+            this.verdict(name: name, why: why);
+            i = i + 1;
+        }
+        pending.verdicts().clear();
+        this.queryRun = Optional::Some(value: give pending);
+        if (done) { this.queryRun = Optional::None; this.stage = 15; }
     }
 
     unsafe fn void awaitAdapter() {
@@ -2810,6 +2829,12 @@ unsafe fn void errorCases(ref Check t, ref Instance instance) {
     else if (!unseen.isEmpty()) { adopt = "the adopted device's channel holds an error"; }
     else { adopt = holds(errs: maker, want: 1, kind: GpuErrorKind::Validation); }
     t.verdict(name: "an adopted device says its errors are not watched, and they reach its maker", why: adopt);
+    // The package writes each query of a new set itself, natively, and a submit of what failed would end the program: a
+    // set an adopted device refuses is not written, though its state is not there to say it was refused.
+    QuerySet over = adopted.createQuerySet(descriptor: QuerySetDescriptor.make(kind: QueryType::Occlusion, count: 4097));
+    DeviceErrors overSaid = a.takeErrors();
+    t.verdict(name: "a set of 4,097 queries on an adopted device is one validation error at its maker, not the end of the program",
+              why: holds(errs: overSaid, want: 1, kind: GpuErrorKind::Validation));
     AdapterInfo adoptedSaid = adopted.adapterInfo();
     AdapterInfo adoptedOwn = adapter.info();
     t.verdict(name: "an adopted device says the adapter it was adopted with (adapterInfo())",

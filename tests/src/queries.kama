@@ -1,0 +1,573 @@
+// GPU-6's cases, a step a tick on every leg: occlusion queries, timestamps at a pass's two ends, and both resolved into a
+// buffer and read back.
+//
+// Two devices: one of WebGPU's defaults, for the occlusion queries and for a timestamp set refused without its feature,
+// and one given timestamps, where the adapter offers them.
+//
+// WebGPU leaves a timestamp's value to the implementation and says it may be odd: "not guaranteed to be monotonically
+// increasing". So a case that compares two takes up to TRIES measurements before it fails, never one.
+
+import {
+    core::println,
+    std::memory::replace,
+    gpu::Feature, gpu::FeatureSet, gpu::DeviceErrors, gpu::Color, gpu::CommandEncoder, gpu::Buffer, gpu::BufferUsage,
+    gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType, gpu::PassTimestampWrites,
+    gpu::RenderPass, gpu::RenderPassDescriptor, gpu::ColorAttachment, gpu::DepthStencilAttachment,
+    gpu::ComputePass, gpu::ComputePassDescriptor, gpu::ComputePipeline, gpu::ComputePipelineDescriptor, gpu::ComputeState,
+    gpu::Texture, gpu::TextureDescriptor, gpu::TextureViewDescriptor, gpu::TextureView, gpu::TextureFormat, gpu::TextureUsage,
+    gpu::CompareFunction, gpu::DepthStencilState, gpu::ColorTargetState, gpu::VertexState, gpu::FragmentState,
+    gpu::Layout, gpu::RenderPipelineDescriptor, gpu::RenderPipeline, gpu::ShaderModule,
+    gpu::BindGroup, gpu::BindGroupDescriptor, gpu::BindingResource, gpu::BufferBinding,
+    Bench, FIRST, DONE, Verdicts, timestampPeriod, destroyDevice,
+};
+export { QueryRun };
+
+comptime uint32 SIDE = 16;
+comptime uint32 UNDEFINED_INDEX = 0xFFFFFFFF;   // webgpu.h's WGPU_QUERY_SET_INDEX_UNDEFINED, a program's 2^32 - 1
+comptime int32 TRIES = 20;                      // the measurements a comparison of two times may take
+
+// Two triangles covering the target, the first at a depth of 0.25 and the second at 0.5, behind it.
+fn string coverWgsl() { return "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n    return vec4f(at[i % 3u], select(0.25, 0.5, i >= 3u), 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
+
+// Work a GPU cannot hurry: each invocation's steps follow one another.
+fn string slowWgsl() { return "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {\n    var x = id.x + 1u;\n    for (var i = 0u; i < 600000u; i = i + 1u) { x = x * 1664525u + 1013904223u; }\n    out[id.x] = x;\n}\n"; }
+
+unsafe fn QuerySet madeSet(ref Bench on, QueryType kind, uint32 count, string label) {
+    QuerySetDescriptor qd = QuerySetDescriptor.make(kind: kind, count: count);
+    qd.label(text: give label);
+    return on.gpu().createQuerySet(descriptor: give qd);
+}
+unsafe fn TextureView targetView(ref Bench on, TextureFormat format) {
+    TextureDescriptor t = TextureDescriptor.make(width: SIDE, height: SIDE, format: format, usage: TextureUsage::RenderAttachment);
+    Texture made = on.gpu().createTexture(descriptor: give t);
+    return made.createView(descriptor: TextureViewDescriptor.make());
+}
+// A pass of a cleared colour target alone.
+unsafe fn RenderPassDescriptor colorPass(ref Bench on) {
+    RenderPassDescriptor p = RenderPassDescriptor.make();
+    p.color(attachment: ColorAttachment.clearing(view: targetView(on: on, format: TextureFormat::RGBA8Unorm), color: Color.of(r: 0.0, g: 0.0, b: 0.0, a: 0.0)));
+    return p;
+}
+unsafe fn ComputePass timedPass(CommandEncoder encoder, PassTimestampWrites writes) {
+    ComputePassDescriptor pd = ComputePassDescriptor.make();
+    pd.timestampWrites(writes: give writes);
+    return give encoder.beginComputePass(descriptor: give pd);
+}
+
+type resource QueryRun {
+    Bench plain;       // WebGPU's defaults
+    Bench timed;       // given timestamps, where the adapter offers them
+    bool onTimed = false;
+    int32 tries = 0;
+    Optional<QuerySet> refused = Optional::None;          // the timestamps refused without their feature
+    Optional<ComputePipeline> slow = Optional::None;      // slowWgsl's work, on `timed`, and its group
+    Optional<BindGroup> slowGroup = Optional::None;
+
+    public ctor make(bool adapterOptional) {
+        this.plain = Bench.make(cases: "query", adapterOptional: adapterOptional, features: FeatureSet.empty());
+        this.timed = Bench.make(cases: "timestamp", adapterOptional: adapterOptional,
+                                features: FeatureSet.empty().with(feature: Feature::TimestampQuery));
+    }
+
+    public fn ref Verdicts verdicts() { if (this.onTimed) { return this.timed.verdicts(); } return this.plain.verdicts(); }
+
+    // One tick's step: true once every case has run.
+    public unsafe fn bool step() {
+        if (!this.onTimed && this.plain.at() >= DONE) { this.onTimed = true; }
+        if (this.onTimed) { this.timedStep(); return this.timed.at() >= DONE; }
+        this.plainStep();
+        return false;
+    }
+
+    unsafe fn void plainStep() {
+        this.plain.tick();
+        int32 s = this.plain.at();
+        if (s < FIRST) { this.plain.opening(); }
+        else if (s == 10) { this.counted(next: 11); }
+        else if (s == 11) { this.awaitCounted(next: 12); }
+        else if (s == 12) { this.plain.awaitNone(name: "and the occlusion queries are taken with no error", next: 20); }
+        else if (s == 20) { this.neverWritten(sent: true, next: 21); }
+        else if (s == 21) { this.awaitZeros(name: "occlusion queries nothing has written resolve to 0, and the GPU goes on", next: 22); }
+        else if (s == 22) { this.neverWritten(sent: false, next: 23); }
+        else if (s == 23) { this.awaitZeros(name: "occlusion queries written only by commands that were never submitted resolve to 0", next: 24); }
+        else if (s == 24) { this.plain.awaitNone(name: "and both are taken with no error", next: 30); }
+        else if (s == 30) { this.badQuery(kind: 0, next: 31); }
+        else if (s == 31) { this.plain.awaitOne(name: "an occlusion query begun while another is open is a validation error", saying: "", next: 32); }
+        else if (s == 32) { this.badQuery(kind: 1, next: 33); }
+        else if (s == 33) { this.plain.awaitOne(name: "an occlusion query left open at the pass's end is a validation error", saying: "", next: 34); }
+        else if (s == 34) { this.badQuery(kind: 2, next: 35); }
+        else if (s == 35) { this.plain.awaitOne(name: "an occlusion query ended where none is open is a validation error", saying: "", next: 36); }
+        else if (s == 36) { this.badQuery(kind: 3, next: 37); }
+        else if (s == 37) { this.plain.awaitOne(name: "an occlusion query begun twice in one pass is a validation error", saying: "", next: 38); }
+        else if (s == 38) { this.badQuery(kind: 4, next: 39); }
+        else if (s == 39) { this.plain.awaitOne(name: "an occlusion query past its set's count is a validation error", saying: "", next: 40); }
+        else if (s == 40) { this.badQuery(kind: 5, next: 41); }
+        else if (s == 41) { this.plain.awaitOne(name: "an occlusion query at 2^31 is a validation error, not the end of the program", saying: "", next: 42); }
+        else if (s == 42) { this.badQuery(kind: 6, next: 43); }
+        else if (s == 43) { this.plain.awaitOne(name: "an occlusion query in a pass with no occlusion query set is a validation error", saying: "", next: 50); }
+        else if (s == 50) { this.badResolve(kind: 0, next: 51); }
+        else if (s == 51) { this.plain.awaitNone(name: "a resolve of no queries is taken with no error", next: 52); }
+        else if (s == 52) { this.badResolve(kind: 1, next: 53); }
+        else if (s == 53) { this.plain.awaitOne(name: "a resolve to an offset of 8, not a multiple of 256, is a validation error", saying: "", next: 54); }
+        else if (s == 54) { this.badResolve(kind: 2, next: 55); }
+        else if (s == 55) { this.awaitNamed(next: 56); }
+        else if (s == 56) { this.badResolve(kind: 3, next: 57); }
+        else if (s == 57) { this.plain.awaitOne(name: "a resolve from query 2^31 is a validation error, not the end of the program", saying: "", next: 58); }
+        else if (s == 58) { this.badResolve(kind: 4, next: 59); }
+        else if (s == 59) { this.plain.awaitOne(name: "a resolve of 2^32 - 1 queries is a validation error, not the end of the program", saying: "", next: 60); }
+        else if (s == 60) { this.badResolve(kind: 5, next: 61); }
+        else if (s == 61) { this.plain.awaitOne(name: "a resolve into a buffer without QueryResolve is a validation error", saying: "", next: 62); }
+        else if (s == 62) { this.badResolve(kind: 6, next: 63); }
+        else if (s == 63) { this.plain.awaitOne(name: "a resolve past its buffer's end is a validation error", saying: "", next: 64); }
+        else if (s == 64) { this.badResolve(kind: 7, next: 65); }
+        else if (s == 65) { this.plain.awaitOne(name: "a resolve to an offset of 2^60 is a validation error, not the end of the program", saying: "", next: 70); }
+        else if (s == 70) { QuerySet over = this.set(kind: QueryType::Occlusion, count: 4097, label: "too many"); this.plain.next(to: 71); }
+        else if (s == 71) { this.plain.awaitOne(name: "a set of 4,097 queries is a validation error", saying: "", next: 72); }
+        else if (s == 72) { this.refused = Optional::Some(value: this.set(kind: QueryType::Timestamp, count: 2, label: "times")); this.plain.next(to: 73); }
+        else if (s == 73) { this.plain.awaitOne(name: "a set of timestamps on a device without them is a validation error in the package's words, not the end of a web program", saying: "the query set 'times' holds timestamps", next: 74); }
+        else if (s == 74) { this.useRefused(next: 75); }
+        else if (s == 75) { this.plain.awaitOne(name: "and a resolve of the refused set is an error of its own: the set handed back is invalid", saying: "", next: 76); }
+        else if (s == 76) { this.described(next: 77); }
+        else if (s == 77) { this.onLostDevice(next: DONE); }
+    }
+
+    unsafe fn void timedStep() {
+        this.timed.tick();
+        int32 s = this.timed.at();
+        if (s < FIRST) { this.timed.opening(); }
+        else if (s == 10) {
+            if (this.timed.has(feature: Feature::TimestampQuery)) { this.timed.next(to: 20); }
+            else { println(s: "skip the timestamp cases: the adapter offers no timestamp queries"); this.timed.next(to: DONE); }
+        }
+        else if (s == 20) { this.timeCompute(next: 21); }
+        else if (s == 21) { this.awaitCompute(again: 20, next: 22); }
+        else if (s == 22) { this.timed.awaitNone(name: "and the timed compute passes are taken with no error", next: 30); }
+        else if (s == 30) { this.timeRender(next: 31); }
+        else if (s == 31) { this.awaitOrdered(name: "a render pass's two timestamps are written, the end not before the beginning, and neither before the work ahead of it", again: 30, next: 32); }
+        else if (s == 32) { this.timed.awaitNone(name: "and the timed render pass is taken with no error", next: 40); }
+        else if (s == 40) { this.oneEndedCompute(next: 41); }
+        else if (s == 41) { this.awaitTwoPasses(again: 40, next: 42); }
+        else if (s == 42) { this.oneEndedRender(next: 43); }
+        else if (s == 43) { this.awaitOrdered(name: "render passes timed at one end alone: the first's beginning and the second's end, in that order, after the work ahead of them", again: 42, next: 44); }
+        else if (s == 44) { this.timed.awaitNone(name: "and the passes timed at one end are taken with no error", next: 50); }
+        else if (s == 50) { this.timesUnwritten(next: 51); }
+        else if (s == 51) { this.awaitUnwritten(next: 52); }
+        else if (s == 52) { this.timed.awaitNone(name: "and they are taken with no error", next: 60); }
+        else if (s == 60) { this.badTimes(kind: 0, next: 61); }
+        else if (s == 61) { this.timed.awaitOne(name: "one query written at both ends of a pass is a validation error", saying: "", next: 62); }
+        else if (s == 62) { this.badTimes(kind: 1, next: 63); }
+        else if (s == 63) { this.timed.awaitOne(name: "a timestamp past its set's count is a validation error", saying: "", next: 64); }
+        else if (s == 64) { this.badTimes(kind: 2, next: 65); }
+        else if (s == 65) { this.timed.awaitOne(name: "a timestamp at 2^32 - 1, which webgpu.h reads as none, is a validation error", saying: "", next: 66); }
+        else if (s == 66) { this.badTimes(kind: 3, next: 67); }
+        else if (s == 67) { this.timed.awaitOne(name: "timestamps written to a set of occlusion queries are a validation error", saying: "", next: 68); }
+        else if (s == 68) { this.badTimes(kind: 4, next: 69); }
+        else if (s == 69) { this.timed.awaitOne(name: "an occlusion query in a set of timestamps is a validation error", saying: "", next: 71); }
+        else if (s == 71) { this.badTimes(kind: 5, next: 72); }
+        else if (s == 72) { this.timed.awaitOne(name: "and so is a beginning at 2^32 - 1", saying: "", next: 70); }
+        else if (s == 70) { this.nanoseconds(next: DONE); }
+    }
+
+    unsafe fn QuerySet set(QueryType kind, uint32 count, string label) { return madeSet(on: this.plain, kind: kind, count: count, label: give label); }
+    unsafe fn QuerySet times(uint32 count) { return madeSet(on: this.timed, kind: QueryType::Timestamp, count: count, label: "a pass's times"); }
+
+    // ---- occlusion queries ----
+
+    // Query 0 over a triangle that shows, 1 over one hidden behind it, 2 over nothing, and 3 never begun: queries 1 to 3
+    // resolved at 0, and 0 to 3 at 256.
+    unsafe fn void counted(int32 next) {
+        ShaderModule m = this.plain.shader(wgsl: coverWgsl(), label: "cover");
+        RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+        FragmentState f = FragmentState.make(module: copy m, entryPoint: "fs");
+        f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+        p.fragment(state: give f);
+        DepthStencilState depth = DepthStencilState.make(format: TextureFormat::Depth32Float, depthWriteEnabled: true,
+                                                         depthCompare: CompareFunction::Less);
+        p.depthStencil(state: depth);
+        RenderPipeline pipeline = this.plain.gpu().createRenderPipeline(descriptor: give p);
+
+        QuerySet queries = this.set(kind: QueryType::Occlusion, count: 4, label: "what shows");
+        RenderPassDescriptor pd = colorPass(on: this.plain);
+        pd.depthStencil(attachment: DepthStencilAttachment.clearingDepth(view: targetView(on: this.plain, format: TextureFormat::Depth32Float), value: 1.0));
+        pd.occlusionQuerySet(querySet: copy queries);
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        pass.setPipeline(pipeline: pipeline);
+        pass.beginOcclusionQuery(queryIndex: 0);
+        pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+        pass.endOcclusionQuery();
+        pass.beginOcclusionQuery(queryIndex: 1);
+        pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 3, firstInstance: 0);
+        pass.endOcclusionQuery();
+        pass.beginOcclusionQuery(queryIndex: 2);
+        pass.endOcclusionQuery();
+        CommandEncoder after = give pass.end();
+        Buffer results = this.plain.emptyBuffer(size: 288, usage: BufferUsage::QueryResolve | BufferUsage::CopySrc, label: "results");
+        after.resolveQuerySet(querySet: queries, firstQuery: 1, queryCount: 3, destination: results, destinationOffset: 0);
+        after.resolveQuerySet(querySet: queries, firstQuery: 0, queryCount: 4, destination: results, destinationOffset: 256);
+        this.plain.submitted(encoder: give after);
+        this.plain.read(source: results, size: 288);
+        this.plain.next(to: next);
+    }
+
+    unsafe fn void awaitCounted(int32 next) {
+        match (this.plain.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    uint64 shown = this.plain.word64(index: 32);
+                    uint64 hidden = this.plain.word64(index: 33);
+                    uint64 nothing = this.plain.word64(index: 34);
+                    uint64 never = this.plain.word64(index: 35);
+                    uint64 first = this.plain.word64(index: 0);
+                    uint64 second = this.plain.word64(index: 1);
+                    uint64 third = this.plain.word64(index: 2);
+                    if (shown == 0 || hidden != 0 || nothing != 0 || never != 0) {
+                        why = "shown ${shown}, hidden ${hidden}, over nothing ${nothing}, never begun ${never}";
+                    } else if (first != 0 || second != 0 || third != 0) {
+                        why = "queries 1 to 3, resolved at 0, are ${first}, ${second} and ${third}: query 0 went there";
+                    }
+                }
+                this.plain.verdict(name: "an occlusion query is not 0 where a triangle shows, and is 0 where one is hidden, where nothing is drawn, and where it was never begun", why: give why);
+                this.plain.next(to: next);
+            }
+        };
+    }
+
+    // Eight queries resolved that nothing submitted has written: never at all, or in commands finished and dropped.
+    unsafe fn void neverWritten(bool sent, int32 next) {
+        QuerySet queries = this.set(kind: QueryType::Occlusion, count: 8, label: "never written");
+        if (!sent) {
+            CommandEncoder dropped = this.plain.encoder();
+            RenderPassDescriptor pd = colorPass(on: this.plain);
+            pd.occlusionQuerySet(querySet: copy queries);
+            RenderPass pass = give dropped.beginRenderPass(descriptor: give pd);
+            for (uint32 i = 0; i < 8; i = i + 1) { pass.beginOcclusionQuery(queryIndex: i); pass.endOcclusionQuery(); }
+            CommandEncoder over = give pass.end();
+            this.plain.unsent(encoder: give over);
+        }
+        Buffer results = this.plain.emptyBuffer(size: 64, usage: BufferUsage::QueryResolve | BufferUsage::CopySrc, label: "results");
+        CommandEncoder enc = this.plain.encoder();
+        enc.resolveQuerySet(querySet: queries, firstQuery: 0, queryCount: 8, destination: results, destinationOffset: 0);
+        this.plain.submitted(encoder: give enc);
+        this.plain.read(source: results, size: 64);
+        this.plain.next(to: next);
+    }
+
+    unsafe fn void awaitZeros(const ref string name, int32 next) {
+        match (this.plain.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    for (isize i = 0; i < 8; i = i + 1) {
+                        uint64 v = this.plain.word64(index: i);
+                        if (v != 0 && why.isEmpty()) { why = "query ${i} is ${v}"; }
+                    }
+                }
+                this.plain.verdict(name: name, why: give why);
+                this.plain.next(to: next);
+            }
+        };
+    }
+
+    // What WebGPU refuses of an occlusion query, by kind, recorded in a pass over a set of 4.
+    unsafe fn void badQuery(int32 kind, int32 next) {
+        RenderPassDescriptor pd = colorPass(on: this.plain);
+        if (kind != 6) { pd.occlusionQuerySet(querySet: this.set(kind: QueryType::Occlusion, count: 4, label: "four")); }
+        CommandEncoder enc = this.plain.encoder();
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        if (kind == 0) { pass.beginOcclusionQuery(queryIndex: 0); pass.beginOcclusionQuery(queryIndex: 1); pass.endOcclusionQuery(); }
+        else if (kind == 1) { pass.beginOcclusionQuery(queryIndex: 0); }
+        else if (kind == 2) { pass.endOcclusionQuery(); }
+        else if (kind == 3) {
+            pass.beginOcclusionQuery(queryIndex: 2); pass.endOcclusionQuery();
+            pass.beginOcclusionQuery(queryIndex: 2); pass.endOcclusionQuery();
+        }
+        else {
+            uint32 index = kind == 4 ? 4 : kind == 5 ? 0x80000000 : 0;
+            pass.beginOcclusionQuery(queryIndex: index);
+            pass.endOcclusionQuery();
+        }
+        CommandEncoder after = give pass.end();
+        this.plain.unsent(encoder: give after);
+        this.plain.next(to: next);
+    }
+
+    // A resolve of a set of 4, by kind: no queries, then what WebGPU refuses.
+    unsafe fn void badResolve(int32 kind, int32 next) {
+        QuerySet queries = this.set(kind: QueryType::Occlusion, count: 4, label: "the four");
+        BufferUsage uses = kind == 5 ? BufferUsage::CopyDst : BufferUsage::QueryResolve;
+        Buffer to = this.plain.emptyBuffer(size: kind == 6 ? 24 : 512, usage: uses, label: "results");
+        uint32 first = kind == 2 ? 1 : kind == 3 ? 0x80000000 : 0;
+        uint32 count = kind == 0 ? 0 : kind == 3 ? 1 : kind == 4 ? 0xFFFFFFFF : 4;
+        uint64 offset = kind == 1 ? 8 : kind == 7 ? 1152921504606846976 : 0;
+        CommandEncoder enc = this.plain.encoder();
+        enc.resolveQuerySet(querySet: queries, firstQuery: first, queryCount: count, destination: to, destinationOffset: offset);
+        this.plain.unsent(encoder: give enc);
+        this.plain.next(to: next);
+    }
+
+    // A resolve past its set is refused, and Chrome's words, which name a set by its label, name this one: emdawnwebgpu
+    // drops a query set's label, which the package sets again.
+    unsafe fn void awaitNamed(int32 next) {
+        this.plain.awaitOne(name: "a resolve past its set's count is a validation error", saying: "", next: next);
+        if (this.plain.at() != next) { return; }
+        string words = this.plain.words();
+        if (words.contains(substring: "[QuerySet")) {
+            this.plain.verdict(name: "and the browser's words name the set by its label", why: words.contains(substring: "[QuerySet \"the four\"]") ? "" : "they say: " + words);
+        }
+    }
+
+    // A set answers its kind and its count, and a copy of it is the same set.
+    unsafe fn void described(int32 next) {
+        QuerySet queries = this.set(kind: QueryType::Occlusion, count: 7, label: "seven");
+        QuerySet again = copy queries;
+        uint32 n = again.count();
+        bool occlusion = match (again.kind()) { case Occlusion: true; case Timestamp: false; };
+        this.plain.verdict(name: "a query set answers its kind and its count, and so does a copy of it", why: n == 7 && occlusion ? "" : "it answers a count of ${n}, occlusion ${occlusion}");
+        this.plain.next(to: next);
+    }
+
+    unsafe fn void useRefused(int32 next) {
+        match (replace(place: this.refused, with: Optional::None)) {
+            case Some(value: queries): {
+                Buffer to = this.plain.emptyBuffer(size: 256, usage: BufferUsage::QueryResolve, label: "results");
+                CommandEncoder enc = this.plain.encoder();
+                enc.resolveQuerySet(querySet: queries, firstQuery: 0, queryCount: 1, destination: to, destinationOffset: 0);
+                this.plain.unsent(encoder: give enc);
+            }
+            case None: { }
+        };
+        this.plain.next(to: next);
+    }
+
+    // A set made and resolved on a device that is gone: natively every submit to one ends the program, the package's own
+    // to a new set too, unless it is held back.
+    unsafe fn void onLostDevice(int32 next) {
+        destroyDevice(device: this.plain.gpu().raw());
+        DeviceErrors before = this.plain.gpu().takeErrors();
+        QuerySet queries = this.set(kind: QueryType::Occlusion, count: 4, label: "too late");
+        // natively wgpu reports the call itself, where a browser reports nothing of a lost device; never the package's own
+        // commands to the new set
+        isize said = this.plain.gpu().takeErrors().reports().length();
+        Buffer to = this.plain.emptyBuffer(size: 256, usage: BufferUsage::QueryResolve, label: "results");
+        CommandEncoder enc = this.plain.encoder();
+        enc.resolveQuerySet(querySet: queries, firstQuery: 0, queryCount: 4, destination: to, destinationOffset: 0);
+        this.plain.submitted(encoder: give enc);
+        this.plain.verdict(name: "a query set made on a lost device, and resolved, does not end the program, and reports no more than the call itself", why: said <= 1 ? "" : "${said} errors for the one call");
+        this.plain.next(to: next);
+    }
+
+    // ---- timestamps ----
+
+    // The set's queries resolved and read back, in the commands of `encoder`.
+    unsafe fn void resolved(CommandEncoder encoder, const ref QuerySet queries, uint32 count) {
+        uint64 size = cast<uint64>(count) * 8;
+        Buffer results = this.timed.emptyBuffer(size: size, usage: BufferUsage::QueryResolve | BufferUsage::CopySrc, label: "times");
+        encoder.resolveQuerySet(querySet: queries, firstQuery: 0, queryCount: count, destination: results, destinationOffset: 0);
+        this.timed.submitted(encoder: give encoder);
+        this.timed.read(source: results, size: size);
+    }
+
+    // A pass of slow work, timed as `writes` says.
+    unsafe fn CommandEncoder slowPass(CommandEncoder encoder, PassTimestampWrites writes) {
+        if (this.slow.isNone()) {
+            ShaderModule m = this.timed.shader(wgsl: slowWgsl(), label: "slow");
+            ComputePipeline made = this.timed.gpu().createComputePipeline(descriptor: ComputePipelineDescriptor.make(
+                layout: Layout::Auto, compute: ComputeState.make(module: give m, entryPoint: "main")));
+            Buffer out = this.timed.emptyBuffer(size: 256, usage: BufferUsage::Storage, label: "slow work's");
+            BindGroupDescriptor gd = BindGroupDescriptor.make(layout: made.getBindGroupLayout(index: 0));
+            gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: give out)));
+            this.slowGroup = Optional::Some(value: this.timed.gpu().createBindGroup(descriptor: give gd));
+            this.slow = Optional::Some(value: give made);
+        }
+        ComputePass pass = timedPass(encoder: give encoder, writes: give writes);
+        match (this.slow) { case Some(value: p): { pass.setPipeline(pipeline: p); } case None: { } };
+        match (this.slowGroup) { case Some(value: g): { pass.setBindGroup(index: 0, group: g); } case None: { } };
+        pass.dispatchWorkgroups(workgroupCountX: 1, workgroupCountY: 1, workgroupCountZ: 1);
+        return give pass.end();
+    }
+
+    // An empty compute pass and one of slow work, each timed at both ends.
+    unsafe fn void timeCompute(int32 next) {
+        QuerySet queries = this.times(count: 4);
+        ComputePass empty = timedPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
+            querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
+        CommandEncoder between = give empty.end();
+        // its ends the other way round, so an index that went to the wrong end shows
+        CommandEncoder after = this.slowPass(encoder: give between, writes: PassTimestampWrites.both(
+            querySet: copy queries, beginningOfPassWriteIndex: 3, endOfPassWriteIndex: 2));
+        this.resolved(encoder: give after, queries: queries, count: 4);
+        this.timed.next(to: next);
+    }
+
+    unsafe fn void awaitCompute(int32 again, int32 next) {
+        match (this.timed.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    uint64 a = this.timed.word64(index: 0);
+                    uint64 b = this.timed.word64(index: 1);
+                    uint64 c = this.timed.word64(index: 3);
+                    uint64 d = this.timed.word64(index: 2);
+                    if (a == 0 || b == 0 || c == 0 || d == 0) { why = "a timestamp is 0: ${a}, ${b}, ${c}, ${d}"; }
+                    else if (b < a || d < c) { why = "a pass ends before it begins: ${a} to ${b}, ${c} to ${d}"; }
+                    else if (d - c <= b - a) { uint64 none = b - a; uint64 work = d - c; why = "the empty pass took ${none} ns, and the slow one ${work}"; }
+                    else { uint64 none = b - a; uint64 work = d - c; println(s: "info an empty compute pass took ${none} ns, and slow work ${work} ns"); }
+                    if (!why.isEmpty() && this.tries < TRIES) { this.tries = this.tries + 1; this.timed.next(to: again); return; }
+                }
+                this.tries = 0;
+                this.timed.verdict(name: "a compute pass's two timestamps are written, the end not before the beginning, and slow work takes longer than none", why: give why);
+                this.timed.next(to: next);
+            }
+        };
+    }
+
+    // The render passes follow slow work timed as queries 0 and 1, and their own times are 2 and 3: a time that was never
+    // written, natively the set's making, stands before the work.
+    unsafe fn CommandEncoder afterWork(const ref QuerySet queries) {
+        return this.slowPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
+            querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
+    }
+
+    unsafe fn void timeRender(int32 next) {
+        QuerySet queries = this.times(count: 4);
+        RenderPassDescriptor pd = colorPass(on: this.timed);
+        pd.timestampWrites(writes: PassTimestampWrites.both(querySet: copy queries, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3));
+        CommandEncoder enc = this.afterWork(queries: queries);
+        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+        CommandEncoder after = give pass.end();
+        this.resolved(encoder: give after, queries: queries, count: 4);
+        this.timed.next(to: next);
+    }
+
+    // Three passes of slow work, the first timed at both ends, the second at its beginning alone and the third at its end
+    // alone: the last two times stand two passes apart, and one pass apart had either gone to the pass's other end.
+    unsafe fn void oneEndedCompute(int32 next) {
+        QuerySet queries = this.times(count: 4);
+        CommandEncoder first = this.slowPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
+            querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
+        CommandEncoder second = this.slowPass(encoder: give first, writes: PassTimestampWrites.beginning(querySet: copy queries, beginningOfPassWriteIndex: 2));
+        CommandEncoder third = this.slowPass(encoder: give second, writes: PassTimestampWrites.end(querySet: copy queries, endOfPassWriteIndex: 3));
+        this.resolved(encoder: give third, queries: queries, count: 4);
+        this.timed.next(to: next);
+    }
+
+    unsafe fn void awaitTwoPasses(int32 again, int32 next) {
+        match (this.timed.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    uint64 a = this.timed.word64(index: 0);
+                    uint64 b = this.timed.word64(index: 1);
+                    uint64 c = this.timed.word64(index: 2);
+                    uint64 d = this.timed.word64(index: 3);
+                    if (a == 0 || b == 0 || c == 0 || d == 0) { why = "a timestamp is 0: ${a}, ${b}, ${c}, ${d}"; }
+                    else if (b < a || d < c) { why = "a time runs back: ${a} to ${b}, ${c} to ${d}"; }
+                    else {
+                        uint64 one = b - a;
+                        uint64 two = d - c;
+                        if (two * 2 <= one * 3) { why = "one slow pass took ${one} ns, and from the second's beginning to the third's end is ${two}"; }
+                    }
+                    if (!why.isEmpty() && this.tries < TRIES) { this.tries = this.tries + 1; this.timed.next(to: again); return; }
+                }
+                this.tries = 0;
+                this.timed.verdict(name: "a compute pass timed at its beginning alone, and one at its end alone, stand the two passes apart", why: give why);
+                this.timed.next(to: next);
+            }
+        };
+    }
+
+    // Two render passes, the first timed at its beginning alone and the second at its end alone, and one not timed.
+    unsafe fn void oneEndedRender(int32 next) {
+        QuerySet queries = this.times(count: 4);
+        RenderPassDescriptor pd = colorPass(on: this.timed);
+        pd.timestampWrites(writes: PassTimestampWrites.beginning(querySet: copy queries, beginningOfPassWriteIndex: 2));
+        CommandEncoder enc = this.afterWork(queries: queries);
+        RenderPass first = give enc.beginRenderPass(descriptor: give pd);
+        CommandEncoder between = give first.end();
+        RenderPassDescriptor qd = colorPass(on: this.timed);
+        qd.timestampWrites(writes: PassTimestampWrites.end(querySet: copy queries, endOfPassWriteIndex: 3));
+        RenderPass second = give between.beginRenderPass(descriptor: give qd);
+        CommandEncoder last = give second.end();
+        RenderPass untimed = give last.beginRenderPass(descriptor: colorPass(on: this.timed));
+        CommandEncoder after = give untimed.end();
+        this.resolved(encoder: give after, queries: queries, count: 4);
+        this.timed.next(to: next);
+    }
+
+    // The work's two times and the passes' two, none 0, each not before the one before it.
+    unsafe fn void awaitOrdered(const ref string name, int32 again, int32 next) {
+        match (this.timed.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    for (isize i = 0; i < 4; i = i + 1) {
+                        uint64 now = this.timed.word64(index: i);
+                        uint64 last = i == 0 ? 1 : this.timed.word64(index: i - 1);
+                        if (why.isEmpty() && now == 0) { why = "timestamp ${i} is 0"; }
+                        else if (why.isEmpty() && now < last) { why = "timestamp ${i}, ${now}, is before the one before it, ${last}"; }
+                    }
+                    if (!why.isEmpty() && this.tries < TRIES) { this.tries = this.tries + 1; this.timed.next(to: again); return; }
+                }
+                this.tries = 0;
+                this.timed.verdict(name: name, why: give why);
+                this.timed.next(to: next);
+            }
+        };
+    }
+
+    // Three timestamps nothing has written, an odd count, resolved.
+    unsafe fn void timesUnwritten(int32 next) {
+        QuerySet queries = this.times(count: 3);
+        this.resolved(encoder: this.timed.encoder(), queries: queries, count: 3);
+        this.timed.next(to: next);
+    }
+    unsafe fn void awaitUnwritten(int32 next) {
+        match (this.timed.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                this.timed.verdict(name: "timestamps nothing has written resolve, and the GPU goes on", why: copy said);
+                this.timed.next(to: next);
+            }
+        };
+    }
+
+    // What WebGPU refuses of a pass's timestamps, by kind. Kind 5's set has a size of its own, so its error's words are its
+    // own too (tests/src/bench.kama, on Firefox).
+    unsafe fn void badTimes(int32 kind, int32 next) {
+        CommandEncoder enc = this.timed.encoder();
+        if (kind == 4) {
+            RenderPassDescriptor pd = colorPass(on: this.timed);
+            pd.occlusionQuerySet(querySet: this.times(count: 2));
+            RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
+            pass.beginOcclusionQuery(queryIndex: 0);
+            pass.endOcclusionQuery();
+            CommandEncoder over = give pass.end();
+            this.timed.unsent(encoder: give over);
+        } else {
+            QuerySet queries = kind == 3 ? madeSet(on: this.timed, kind: QueryType::Occlusion, count: 2, label: "occlusion") : this.times(count: kind == 5 ? 3 : 2);
+            uint32 last = kind == 0 ? 0 : kind == 1 ? 2 : kind == 2 ? UNDEFINED_INDEX : 1;
+            ComputePass pass = timedPass(encoder: give enc, writes: PassTimestampWrites.both(
+                querySet: give queries, beginningOfPassWriteIndex: kind == 5 ? UNDEFINED_INDEX : 0, endOfPassWriteIndex: last));
+            CommandEncoder over = give pass.end();
+            this.timed.unsent(encoder: give over);
+        }
+        this.timed.next(to: next);
+    }
+
+    // Natively, a timestamp's unit is what a browser's is, one nanosecond: the queue's period is 1 with the instance's
+    // timestamps normalised, whatever the GPU's own clock counts in.
+    unsafe fn void nanoseconds(int32 next) {
+        float32 period = timestampPeriod(queue: this.timed.line().raw());
+        if (period >= 0.0) {
+            this.timed.verdict(name: "a timestamp counts nanoseconds natively, as in a browser", why: period == 1.0 ? "" : "it counts ${period} ns a tick");
+        }
+        this.timed.next(to: next);
+    }
+}

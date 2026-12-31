@@ -45,7 +45,7 @@ import {
     gpu::native::textureGetMipLevelCount, gpu::native::textureGetSampleCount, gpu::native::textureGetDimension,
     gpu::native::textureGetFormat, gpu::native::textureGetUsage,
     gpu::native::textureViewAddRef, gpu::native::textureViewRelease,
-    gpu::native::commandEncoderAddRef, gpu::native::commandEncoderRelease, gpu::native::commandEncoderBeginRenderPass,
+    gpu::native::commandEncoderAddRef, gpu::native::commandEncoderRelease, gpu::native::beginRenderPassOf,
     gpu::native::commandEncoderCopyTextureToBuffer, gpu::native::encoderFinish,
     gpu::native::renderPassEncoderAddRef, gpu::native::renderPassEncoderRelease, gpu::native::renderPassEncoderEnd,
     gpu::native::renderPassEncoderDrawIndexed, gpu::native::renderPassEncoderSetVertexBuffer, gpu::native::renderPassEncoderSetIndexBuffer,
@@ -114,12 +114,16 @@ import {
     gpu::native::WGPUOptionalBool, gpu::native::WGPUPrimitiveTopology, gpu::native::WGPUStencilOperation,
     gpu::native::WGPUVertexStepMode,
     gpu::native::deviceCreateComputePipeline, gpu::native::computePipelineAddRef, gpu::native::computePipelineRelease,
-    gpu::native::computePipelineGetBindGroupLayout, gpu::native::commandEncoderBeginComputePass,
+    gpu::native::computePipelineGetBindGroupLayout, gpu::native::beginComputePassOf,
     gpu::native::computePassEncoderSetPipeline, gpu::native::computePassEncoderSetBindGroup,
     gpu::native::computePassEncoderDispatchWorkgroups, gpu::native::computePassEncoderEnd,
     gpu::native::computePassEncoderRelease, gpu::native::commandEncoderCopyBufferToBuffer,
     gpu::native::WGPUComputePipelineDescriptor, gpu::native::WGPUComputePassDescriptor,
     gpu::native::computePipelineStart, gpu::native::computePipelineHandle,
+    gpu::native::createQuerySetOf, gpu::native::querySetAddRef, gpu::native::querySetRelease, gpu::native::querySetGetCount,
+    gpu::native::querySetGetType, gpu::native::commandEncoderResolveQuerySet,
+    gpu::native::renderPassEncoderBeginOcclusionQuery, gpu::native::renderPassEncoderEndOcclusionQuery,
+    gpu::native::WGPUQuerySetDescriptor, gpu::native::WGPUQueryType, gpu::native::WGPUPassTimestampWrites,
     window::Window, window::NativeWindow, window::NativeKind, window::Size,
 };
 
@@ -147,6 +151,7 @@ export {
     RenderPipeline, RenderPipelineRequest, RenderPipelineStatus, PipelineError, PipelineErrorReason, StageMessages,
     ComputeState, ComputePipelineDescriptor, ComputePipeline, ComputePassDescriptor, ComputePass,
     ComputePipelineRequest, ComputePipelineStatus,
+    QuerySet, QuerySetDescriptor, QueryType, PassTimestampWrites,
 };
 
 comptime int32 MESSAGE_BYTES = 512;
@@ -170,6 +175,8 @@ comptime uint32 MIP_LEVEL_COUNT_UNDEFINED = 0xFFFFFFFF;
 comptime uint32 ARRAY_LAYER_COUNT_UNDEFINED = 0xFFFFFFFF;
 // webgpu.h's WGPU_COPY_STRIDE_UNDEFINED: a copy's `bytesPerRow` or `rowsPerImage` left unsaid. Asserted likewise.
 comptime uint32 COPY_STRIDE_UNDEFINED = 0xFFFFFFFF;
+// webgpu.h's WGPU_QUERY_SET_INDEX_UNDEFINED: a pass's end no timestamp is written at. Asserted likewise.
+comptime uint32 QUERY_SET_INDEX_UNDEFINED = 0xFFFFFFFF;
 // A count handed to webgpu.h, where 2^32 - 1 means "the rest": a program's 2^32 - 1 is clamped to 2^32 - 2, which no
 // texture has, so WebGPU refuses it as it refuses any count past the texture (decision 9).
 fn uint32 countOf(uint32 n) { return n == 0xFFFFFFFF ? 0xFFFFFFFE : n; }
@@ -777,6 +784,7 @@ type value BufferUsage {
     public comptime BufferUsage Uniform = BufferUsage.fromBits(bits: WGPUBufferUsage::Uniform);
     public comptime BufferUsage Storage = BufferUsage.fromBits(bits: WGPUBufferUsage::Storage);
     public comptime BufferUsage Indirect = BufferUsage.fromBits(bits: WGPUBufferUsage::Indirect);
+    public comptime BufferUsage QueryResolve = BufferUsage.fromBits(bits: WGPUBufferUsage::QueryResolve);
 
     // Every usage either side has.
     public BufferUsage operator|(BufferUsage rhs) { return BufferUsage.fromBits(bits: this.mask | rhs.mask); }
@@ -1292,6 +1300,29 @@ type resource Device implements Copyable<This>(bare: give) {
         Shared<ShaderText> text = new ShaderText.make(source: give code, observed: give observed,
                                                       slot: askCompilation(module: raw));
         return ShaderModule.fromDevice(raw: raw, block: this.hold.raw(), text: give text);
+    }
+
+    // A set of queries as `descriptor` describes it (WebGPU's `createQuerySet`; GPU-6). It is handed back at once, its
+    // error reported as every error is: a count past 4,096. A set of timestamps on a device without
+    // `Feature::TimestampQuery` is refused in the package's words, where a browser throws (decision 9), and the set
+    // handed back is invalid.
+    public unsafe fn QuerySet createQuerySet(QuerySetDescriptor descriptor) {
+        WGPUQuerySetDescriptor d = WGPUQuerySetDescriptor.zero();
+        d.label = labelOf(text: descriptor.labelled);
+        d.type = queryTypeValue(q: descriptor.asked);
+        d.count = descriptor.many;
+        bool timestamps = match (descriptor.asked) { case Timestamp: true; case Occlusion: false; };
+        if (!timestamps || this.features().has(feature: Feature::TimestampQuery)) {
+            return QuerySet.fromDevice(raw: createQuerySetOf(device: this.handle, state: this.hold.raw(), descriptor: cast<UnsafePtr>(addr(of: d))),
+                                       block: this.hold.raw());
+        }
+        this.refuse(words: "the query set '" + descriptor.labelled + "' holds timestamps, and the device was not given Feature::TimestampQuery: WebGPU refuses it");
+        d.type = WGPUQueryType::Occlusion;   // a set the device refuses: the handle is invalid, as the refused call's would be
+        d.count = QUERIES_MAX + 1;
+        quietBegin(device: this.handle);
+        UnsafePtr raw = createQuerySetOf(device: this.handle, state: this.hold.raw(), descriptor: cast<UnsafePtr>(addr(of: d)));
+        quietEnd(device: this.handle);
+        return QuerySet.fromDevice(raw: raw, block: this.hold.raw());
     }
 
     // A sampler as `descriptor` describes it (WebGPU's `createSampler`; AGENTS.gpu.md item 12, decision 8). A LOD clamp
@@ -1810,6 +1841,95 @@ unsafe fn FeatureSet featuresOfDevice(UnsafePtr device) {
 unsafe fn void refuseThrough(UnsafePtr device, const ref string words) {
     if (device == null) { return; }
     refuseOn(device: device, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+}
+
+// ---- queries --------------------------------------------------------------------------------------------------------
+
+// What a set's queries count (WebGPU's `GPUQueryType`): the samples that pass every depth and stencil test, or a time.
+type enum QueryType { Occlusion, Timestamp }
+
+fn int32 queryTypeValue(QueryType q) {
+    return match (q) { case Occlusion: WGPUQueryType::Occlusion; case Timestamp: WGPUQueryType::Timestamp; };
+}
+comptime uint32 QUERIES_MAX = 4096;   // the most queries WebGPU gives a set
+
+// WebGPU's `GPUQuerySetDescriptor`: `count` queries of `kind` (its `type`, a word kama keeps), and a label.
+type resource QuerySetDescriptor {
+    QueryType asked;
+    uint32 many;
+    string labelled = "";
+
+    friend Device::createQuerySet[...];
+
+    public ctor make(QueryType kind, uint32 count) {
+        this.asked = kind;
+        this.many = count;
+    }
+    public fn void label(string text) { this.labelled = give text; }
+}
+
+// A set of queries (WebGPU's `GPUQuerySet`; GPU-6), written by a pass and read by `CommandEncoder.resolveQuerySet`. A
+// copy is the same set.
+type resource QuerySet implements Copyable<This>(bare: give) {
+    UnsafePtr handle;
+    StateHold hold = StateHold.empty();   // its device's state, which its errors reach
+
+    friend Device::createQuerySet[fromDevice];
+
+    // One made elsewhere, of either of WebGPU's kinds; it takes over one reference, and holds no device state.
+    public unsafe ctor adopt(UnsafePtr raw) { this.handle = raw; }
+    unsafe ctor fromDevice(UnsafePtr raw, UnsafePtr block) {
+        this.handle = raw;
+        this.hold = StateHold.make(block: block);
+    }
+    public unsafe ctor copy(ref QuerySet source) {
+        this.handle = source.handle;
+        querySetAddRef(querySet: this.handle);
+        this.hold = copy source.hold;
+    }
+    public unsafe const fn UnsafePtr raw() { return this.handle; }
+    // Its queries' kind (WebGPU's `type`), and how many it has.
+    public unsafe const fn QueryType kind() {
+        return querySetGetType(querySet: this.handle) == WGPUQueryType::Timestamp ? QueryType::Timestamp : QueryType::Occlusion;
+    }
+    public unsafe const fn uint32 count() { return querySetGetCount(querySet: this.handle); }
+
+    unsafe ~QuerySet() { if (this.handle != null) { querySetRelease(querySet: this.handle); } }
+}
+
+// Where a pass writes the time it begins and the time it ends (WebGPU's `GPURenderPassTimestampWrites` and
+// `GPUComputePassTimestampWrites`): both, or one alone. Neither, which WebGPU refuses, cannot be written.
+type resource PassTimestampWrites {
+    QuerySet target;
+    uint32 first;   // QUERY_SET_INDEX_UNDEFINED: not written
+    uint32 last;
+
+    friend CommandEncoder::beginRenderPass[raw];
+    friend CommandEncoder::beginComputePass[raw];
+
+    public ctor both(QuerySet querySet, uint32 beginningOfPassWriteIndex, uint32 endOfPassWriteIndex) {
+        this.target = give querySet;
+        this.first = countOf(n: beginningOfPassWriteIndex);
+        this.last = countOf(n: endOfPassWriteIndex);
+    }
+    public ctor beginning(QuerySet querySet, uint32 beginningOfPassWriteIndex) {
+        this.target = give querySet;
+        this.first = countOf(n: beginningOfPassWriteIndex);
+        this.last = QUERY_SET_INDEX_UNDEFINED;
+    }
+    public ctor end(QuerySet querySet, uint32 endOfPassWriteIndex) {
+        this.target = give querySet;
+        this.first = QUERY_SET_INDEX_UNDEFINED;
+        this.last = countOf(n: endOfPassWriteIndex);
+    }
+    // webgpu.h's, its handle this one's.
+    unsafe const fn WGPUPassTimestampWrites raw() {
+        WGPUPassTimestampWrites w = WGPUPassTimestampWrites.zero();
+        w.querySet = this.target.raw();
+        w.beginningOfPassWriteIndex = this.first;
+        w.endOfPassWriteIndex = this.last;
+        return w;
+    }
 }
 
 // Which aspects of a depth-stencil texture a view sees (WebGPU's `GPUTextureAspect`).
@@ -3991,10 +4111,12 @@ type resource DepthStencilAttachment {
 }
 
 // WebGPU's `GPURenderPassDescriptor`: its colour attachments in order, any of them left empty (WebGPU's `null`), a
-// depth-stencil attachment, and a label. Occlusion queries and timestamps come with GPU-6.
+// depth-stencil attachment, the set its occlusion queries go to, its timestamps, and a label.
 type resource RenderPassDescriptor {
     DynamicArray<Optional<ColorAttachment>> colorList;
     Optional<DepthStencilAttachment> depthStencilPart = Optional::None;
+    Optional<QuerySet> occlusion = Optional::None;
+    Optional<PassTimestampWrites> times = Optional::None;
     string labelled = "";
 
     friend CommandEncoder::beginRenderPass[...];
@@ -4005,6 +4127,9 @@ type resource RenderPassDescriptor {
     // The next colour attachment left empty, as a pipeline's empty target.
     public fn void emptyColor() { this.colorList.add(item: Optional::None); }
     public fn void depthStencil(DepthStencilAttachment attachment) { this.depthStencilPart = Optional::Some(value: give attachment); }
+    // The set `RenderPass.beginOcclusionQuery` writes to.
+    public fn void occlusionQuerySet(QuerySet querySet) { this.occlusion = Optional::Some(value: give querySet); }
+    public fn void timestampWrites(PassTimestampWrites writes) { this.times = Optional::Some(value: give writes); }
     public fn void label(string text) { this.labelled = give text; }
 }
 
@@ -4033,7 +4158,9 @@ type resource CommandEncoder {
     public unsafe give fn ComputePass beginComputePass(ComputePassDescriptor descriptor) {
         WGPUComputePassDescriptor d = WGPUComputePassDescriptor.zero();
         d.label = labelOf(text: descriptor.labelled);
-        UnsafePtr raw = commandEncoderBeginComputePass(commandEncoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
+        WGPUPassTimestampWrites times = WGPUPassTimestampWrites.zero();
+        match (descriptor.times) { case Some(value: w): { times = w.raw(); d.timestampWrites = cast<UnsafePtr>(addr(of: times)); } case None: { } };
+        UnsafePtr raw = beginComputePassOf(encoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
         return ComputePass.begun(raw: raw, encoder: give this, label: copy descriptor.labelled);
     }
 
@@ -4189,7 +4316,10 @@ type resource CommandEncoder {
         d.colorAttachmentCount = cast<usize>(colors.length());
         d.colorAttachments = cast<UnsafePtr>(colors.dataPtrMut());
         if (depthStencilGiven) { d.depthStencilAttachment = cast<UnsafePtr>(addr(of: ds)); }
-        UnsafePtr raw = commandEncoderBeginRenderPass(commandEncoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
+        match (descriptor.occlusion) { case Some(value: q): { d.occlusionQuerySet = q.raw(); } case None: { } };
+        WGPUPassTimestampWrites times = WGPUPassTimestampWrites.zero();
+        match (descriptor.times) { case Some(value: w): { times = w.raw(); d.timestampWrites = cast<UnsafePtr>(addr(of: times)); } case None: { } };
+        UnsafePtr raw = beginRenderPassOf(encoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
         if (!refused.isEmpty()) {
             // in the refused values' place, the refusal's carrier (decision 14)
             refuseInPass(pass: raw, device: this.device, message: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
@@ -4219,6 +4349,18 @@ type resource CommandEncoder {
         commandEncoderCopyTextureToBuffer(commandEncoder: this.handle, source: cast<UnsafePtr>(addr(of: src)),
                                           destination: cast<UnsafePtr>(addr(of: dst)),
                                           copySize: cast<UnsafePtr>(addr(of: ext)));
+    }
+
+    // Write `queryCount` of `querySet`'s results from `firstQuery` into `destination` at `destinationOffset`, a
+    // little-endian uint64 each (WebGPU's `resolveQuerySet`; GPU-6): an occlusion query's samples, not 0 where any
+    // passed, or a timestamp's nanoseconds, on every leg. What WebGPU refuses is a validation error at `finish()`: an
+    // offset not a multiple of 256, a range past the set or the buffer, or a buffer without `QueryResolve`. A number a
+    // browser would throw on is clamped (decision 9).
+    public unsafe fn void resolveQuerySet(const ref QuerySet querySet, uint32 firstQuery, uint32 queryCount,
+                                          const ref Buffer destination, uint64 destinationOffset) {
+        commandEncoderResolveQuerySet(commandEncoder: this.handle, querySet: querySet.raw(), firstQuery: u31Of(n: firstQuery),
+                                      queryCount: u31Of(n: queryCount), destination: destination.raw(),
+                                      destinationOffset: inRange(v: destinationOffset));
     }
 
     // The recorded commands; the encoder is spent. An error the recording made is reported here, to the device's
@@ -4385,6 +4527,14 @@ type resource RenderPass {
         renderPassEncoderSetStencilReference(renderPassEncoder: this.pass.raw(), reference: reference);
     }
 
+    // Count the samples drawn from here to `endOcclusionQuery` into query `queryIndex` of the pass's occlusion query set
+    // (WebGPU's `beginOcclusionQuery`; GPU-6). One query is open at a time, and each is written once a pass. An index at
+    // 2^31 or above is clamped.
+    public unsafe fn void beginOcclusionQuery(uint32 queryIndex) {
+        renderPassEncoderBeginOcclusionQuery(renderPassEncoder: this.pass.raw(), queryIndex: u31Of(n: queryIndex));
+    }
+    public unsafe fn void endOcclusionQuery() { renderPassEncoderEndOcclusionQuery(renderPassEncoder: this.pass.raw()); }
+
     // A refusal inside the pass (decision 14): reported at its encoder's `finish`, the refused command never reaching
     // the backend. A pass adopted from elsewhere has no device, and refuses unreported.
     unsafe fn void refuse(const ref string words) {
@@ -4400,13 +4550,15 @@ type resource RenderPass {
     }
 }
 
-// WebGPU's `GPUComputePassDescriptor`: a label, which Dawn's words name the pass by. Timestamps come with GPU-6.
+// WebGPU's `GPUComputePassDescriptor`: its timestamps, and a label, which Dawn's words name the pass by.
 type resource ComputePassDescriptor {
+    Optional<PassTimestampWrites> times = Optional::None;
     string labelled = "";
 
     friend CommandEncoder::beginComputePass[...];
 
     public ctor make() { }
+    public fn void timestampWrites(PassTimestampWrites writes) { this.times = Optional::Some(value: give writes); }
     public fn void label(string text) { this.labelled = give text; }
 }
 

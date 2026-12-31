@@ -252,7 +252,8 @@ static _Thread_local char t_thread;
 static _Thread_local gpuseam_state *t_finishing;
 static _Thread_local int32_t t_finish_failed;
 
-// Natively, above 0 while this thread makes a substitute call whose error is not the program's (gpuseam_quiet_begin).
+// Natively, above 0 while this thread makes a call whose error is not the program's: a refused call's substitute
+// (gpuseam_quiet_begin), or the seam's own work on a new query set (write_each_query).
 static _Thread_local int32_t t_quiet;
 
 // A shader module this thread is creating: natively its first error is copied here, for its compilation info, before it
@@ -273,9 +274,11 @@ static void on_uncaptured_error(WGPUDevice const *device, WGPUErrorType type, WG
     gpuseam_state *s = (gpuseam_state *)u1;
 #ifndef __EMSCRIPTEN__
     if (t_probing == s && t_probe_said.message == NULL) t_probe_said = report_of(kind_of(type), message);
-    if (t_quiet > 0) return;   // a substitute call's own error, under gpuseam_quiet_begin
 #endif
     if (t_finishing == s) t_finish_failed = 1;
+#ifndef __EMSCRIPTEN__
+    if (t_quiet > 0) return;   // a substitute call's own error, under gpuseam_quiet_begin
+#endif
     if (t_observed != NULL && t_observed->message == NULL) *t_observed = report_of(kind_of(type), message);
     gpuseam_report r = report_of(kind_of(type), message);
     state_lock(s);
@@ -1278,6 +1281,120 @@ WGPUCommandBuffer gpuseam_encoder_finish(WGPUCommandEncoder encoder, gpuseam_sta
     return commands;
 }
 
+#ifndef __EMSCRIPTEN__
+// Every query of `set` written once, by commands submitted here: an occlusion query by one that counts nothing, which
+// reads 0 as WebGPU has it, and a timestamp by an empty pass's end, two a pass. Its errors are not the program's, so they
+// are quiet, and commands that failed are not submitted, which would end the program.
+static void write_each_query(WGPUDevice device, gpuseam_state *state, WGPUQuerySet set, const WGPUQuerySetDescriptor *descriptor) {
+    uint32_t count = descriptor->count;
+    if (set == NULL || count == 0 || count > 4096) return;   // a set the device refused
+    if (descriptor->type == WGPUQueryType_Timestamp && !wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery)) return;
+    t_quiet += 1;
+    WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
+    WGPUTexture target = NULL;
+    WGPUTextureView view = NULL;
+    if (descriptor->type == WGPUQueryType_Timestamp) {
+        for (uint32_t i = 0; i < count; i += 2) {
+            WGPUPassTimestampWrites times;
+            memset(&times, 0, sizeof times);
+            times.querySet = set;
+            times.beginningOfPassWriteIndex = i;
+            times.endOfPassWriteIndex = i + 1 < count ? i + 1 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+            WGPUComputePassDescriptor desc;
+            memset(&desc, 0, sizeof desc);
+            desc.timestampWrites = &times;
+            WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(encoder, &desc);
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+        }
+    } else {
+        // a pass needs an attachment: one texel, dropped with the commands
+        WGPUTextureDescriptor texel;
+        memset(&texel, 0, sizeof texel);
+        texel.usage = WGPUTextureUsage_RenderAttachment;
+        texel.dimension = WGPUTextureDimension_2D;
+        texel.size.width = 1;
+        texel.size.height = 1;
+        texel.size.depthOrArrayLayers = 1;
+        texel.format = WGPUTextureFormat_R8Unorm;
+        texel.mipLevelCount = 1;
+        texel.sampleCount = 1;
+        target = wgpuDeviceCreateTexture(device, &texel);
+        view = wgpuTextureCreateView(target, NULL);
+        WGPURenderPassColorAttachment color;
+        memset(&color, 0, sizeof color);
+        color.view = view;
+        color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+        color.loadOp = WGPULoadOp_Clear;
+        color.storeOp = WGPUStoreOp_Discard;
+        WGPURenderPassDescriptor desc;
+        memset(&desc, 0, sizeof desc);
+        desc.colorAttachmentCount = 1;
+        desc.colorAttachments = &color;
+        desc.occlusionQuerySet = set;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+        for (uint32_t i = 0; i < count; i++) {
+            wgpuRenderPassEncoderBeginOcclusionQuery(pass, i);
+            wgpuRenderPassEncoderEndOcclusionQuery(pass);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+    int32_t failed = 0;
+    WGPUCommandBuffer commands = gpuseam_encoder_finish(encoder, state, &failed);
+    if (!failed) {
+        WGPUQueue queue = wgpuDeviceGetQueue(device);
+        wgpuQueueSubmit(queue, 1, &commands);
+        wgpuQueueRelease(queue);
+    }
+    wgpuCommandBufferRelease(commands);
+    if (view != NULL) wgpuTextureViewRelease(view);
+    if (target != NULL) wgpuTextureRelease(target);
+    wgpuCommandEncoderRelease(encoder);
+    t_quiet -= 1;
+}
+#endif
+
+#ifdef __EMSCRIPTEN__
+// js/gpuseam.js
+extern void *gpuseam_web_begin_timed_pass(void *encoder, const void *descriptor, int32_t compute);
+
+static int one_ended(const WGPUPassTimestampWrites *times) {
+    return times != NULL && (times->beginningOfPassWriteIndex == WGPU_QUERY_SET_INDEX_UNDEFINED ||
+                             times->endOfPassWriteIndex == WGPU_QUERY_SET_INDEX_UNDEFINED);
+}
+#endif
+
+WGPUQuerySet gpuseam_create_query_set(WGPUDevice device, gpuseam_state *state, const WGPUQuerySetDescriptor *descriptor) {
+    WGPUQuerySet set = wgpuDeviceCreateQuerySet(device, descriptor);
+#ifndef __EMSCRIPTEN__
+    write_each_query(device, state, set, descriptor);
+#else
+    (void)state;
+    // emdawnwebgpu makes the set without its label, which a browser's words name it by
+    wgpuQuerySetSetLabel(set, descriptor->label);
+#endif
+    return set;
+}
+
+WGPUComputePassEncoder gpuseam_begin_compute_pass(WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *descriptor) {
+#ifdef __EMSCRIPTEN__
+    if (one_ended(descriptor->timestampWrites)) {
+        return (WGPUComputePassEncoder)gpuseam_web_begin_timed_pass(encoder, descriptor, 1);
+    }
+#endif
+    return wgpuCommandEncoderBeginComputePass(encoder, descriptor);
+}
+
+WGPURenderPassEncoder gpuseam_begin_render_pass(WGPUCommandEncoder encoder, const WGPURenderPassDescriptor *descriptor) {
+#ifdef __EMSCRIPTEN__
+    if (one_ended(descriptor->timestampWrites)) {
+        return (WGPURenderPassEncoder)gpuseam_web_begin_timed_pass(encoder, descriptor, 0);
+    }
+#endif
+    return wgpuCommandEncoderBeginRenderPass(encoder, descriptor);
+}
+
 // ---- driving the callbacks -------------------------------------------------------------------------------------------
 
 void gpuseam_device_poll(WGPUDevice device, int32_t wait) {
@@ -1299,6 +1416,7 @@ _Static_assert(WGPU_LIMIT_U64_UNDEFINED == 0xFFFFFFFFFFFFFFFFull, "gpu.kama's LI
 _Static_assert(WGPU_MIP_LEVEL_COUNT_UNDEFINED == 0xFFFFFFFFu, "gpu.kama's MIP_LEVEL_COUNT_UNDEFINED");
 _Static_assert(WGPU_ARRAY_LAYER_COUNT_UNDEFINED == 0xFFFFFFFFu, "gpu.kama's ARRAY_LAYER_COUNT_UNDEFINED");
 _Static_assert(WGPU_COPY_STRIDE_UNDEFINED == 0xFFFFFFFFu, "gpu.kama's COPY_STRIDE_UNDEFINED");
+_Static_assert(WGPU_QUERY_SET_INDEX_UNDEFINED == 0xFFFFFFFFu, "gpu.kama's QUERY_SET_INDEX_UNDEFINED");
 
 // ---- a surface -------------------------------------------------------------------------------------------------------
 
@@ -1911,7 +2029,9 @@ WGPUInstance gpuseam_create_instance(void) {
     memset(&extras, 0, sizeof extras);
     extras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
     extras.backends = WGPUInstanceBackend_Primary;
-    extras.flags = WGPUInstanceFlag_ValidationIndirectCall;
+    // Timestamps in nanoseconds, as WebGPU has them, whatever the GPU's clock counts in (AGENTS.gpu.md item 21): where that
+    // is not nanoseconds already, wgpu converts each as it is resolved, with a compute pipeline it makes with the device.
+    extras.flags = WGPUInstanceFlag_ValidationIndirectCall | WGPUInstanceFlag_AutomaticTimestampNormalization;
     WGPUInstanceDescriptor desc;
     memset(&desc, 0, sizeof desc);
     desc.nextInChain = &extras.chain;

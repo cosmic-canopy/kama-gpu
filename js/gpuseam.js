@@ -69,6 +69,29 @@ mergeInto(LibraryManager.library, {
     return gpuseamCanvasRefused.indexOf(WebGPU.TextureFormat[format]) < 0 ? 1 : 0;
   },
 
+  // emdawnwebgpu's `wgpuCommandEncoderBeginComputePass` (`compute` 1) or `wgpuCommandEncoderBeginRenderPass`, for a pass
+  // whose timestamps leave one end unwritten. The glue hands the browser webgpu.h's "undefined" index there, 2^32 - 1, as
+  // a number, which every browser refuses as past the set, where WebGPU says an end unwritten by leaving its key out. So
+  // the encoder's method is stood in for while the glue calls it, and the key is taken out.
+  gpuseam_web_begin_timed_pass__deps: ['$WebGPU', 'wgpuCommandEncoderBeginComputePass', 'wgpuCommandEncoderBeginRenderPass'],
+  gpuseam_web_begin_timed_pass: function (encoderPtr, descriptor, compute) {
+    var encoder = WebGPU.getJsObject(encoderPtr);
+    var name = compute ? 'beginComputePass' : 'beginRenderPass';
+    encoder[name] = function (desc) {
+      var times = desc['timestampWrites'];
+      ['beginningOfPassWriteIndex', 'endOfPassWriteIndex'].forEach(function (end) {
+        if (times[end] === 0xFFFFFFFF) delete times[end];
+      });
+      return Object.getPrototypeOf(encoder)[name].call(encoder, desc);
+    };
+    try {
+      return compute ? _wgpuCommandEncoderBeginComputePass(encoderPtr, descriptor)
+                     : _wgpuCommandEncoderBeginRenderPass(encoderPtr, descriptor);
+    } finally {
+      delete encoder[name];
+    }
+  },
+
   // emdawnwebgpu's `wgpuSurfaceConfigure`, with what it throws caught: -1 when the canvas is configured, else the length
   // of the browser's words, written into `words` (at most `capacity` - 1 bytes, terminated). A browser's refusal is the
   // program's to handle, never its end.

@@ -12,7 +12,7 @@ export {
     pollDevice, createPackageInstance,
     LOSS_DESTROYED, stateUnwatched, stateHold, stateRelease, stateWatched, stateTakeErrors, errorsCount,
     errorsDropped, errorsKind, errorsLength, errorsMessage, errorsFree, stateLost, stateLostLength, stateLostMessage,
-    encoderFinish, scopePush, scopePop, scopeAbandon, scopePopPoll, scopeCaught, scopeKind, scopeLength, scopeMessage, scopeDropPopped,
+    encoderFinish, createQuerySetOf, beginComputePassOf, beginRenderPassOf, scopePush, scopePop, scopeAbandon, scopePopPoll, scopeCaught, scopeKind, scopeLength, scopeMessage, scopeDropPopped,
     SURFACE_OK, SURFACE_OCCLUDED, SURFACE_OUTDATED, SURFACE_LOST, SURFACE_TIMEOUT,
     createSurface, acquireSurface, presentSurface, textureViewIn, configureSurface, surfaceFormatTaken,
     createShaderModuleOf, freeBytes, compilationRequest, compilationPoll, compilationCount, compilationPlace,
@@ -179,6 +179,18 @@ unsafe fn int32 scopeKind(UnsafePtr pushed) { return gpuseam_scope_kind(pushed: 
 unsafe fn int32 scopeLength(UnsafePtr pushed) { return gpuseam_scope_length(pushed: pushed); }
 unsafe fn UnsafeConstPtr<uint8> scopeMessage(UnsafePtr pushed) { return gpuseam_scope_message(pushed: pushed); }
 unsafe fn void scopeDropPopped(UnsafePtr pushed) { gpuseam_scope_drop_popped(pushed: pushed); }
+extern fn UnsafePtr gpuseam_create_query_set(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor);
+unsafe fn UnsafePtr createQuerySetOf(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor) {
+    return gpuseam_create_query_set(device: device, state: state, descriptor: descriptor);
+}
+extern fn UnsafePtr gpuseam_begin_compute_pass(UnsafePtr encoder, UnsafePtr descriptor);
+extern fn UnsafePtr gpuseam_begin_render_pass(UnsafePtr encoder, UnsafePtr descriptor);
+unsafe fn UnsafePtr beginComputePassOf(UnsafePtr encoder, UnsafePtr descriptor) {
+    return gpuseam_begin_compute_pass(encoder: encoder, descriptor: descriptor);
+}
+unsafe fn UnsafePtr beginRenderPassOf(UnsafePtr encoder, UnsafePtr descriptor) {
+    return gpuseam_begin_render_pass(encoder: encoder, descriptor: descriptor);
+}
 unsafe fn UnsafePtr encoderFinish(UnsafePtr encoder, UnsafePtr state, UnsafePtr<int32> failed) {
     return gpuseam_encoder_finish(encoder: encoder, state: state, failed: failed);
 }

@@ -226,8 +226,8 @@ wanted, though webgpu.h gives them the same numbers.
   `None`, since WebGPU takes a target written in no channel.
 
 The sets:
-- **`BufferUsage`:** `MapRead`, `MapWrite`, `CopySrc`, `CopyDst`, `Index`, `Vertex`, `Uniform`, `Storage` and
-  `Indirect`.
+- **`BufferUsage`:** `MapRead`, `MapWrite`, `CopySrc`, `CopyDst`, `Index`, `Vertex`, `Uniform`, `Storage`, `Indirect`
+  and `QueryResolve`.
 - **`TextureUsage`:** `CopySrc`, `CopyDst`, `TextureBinding`, `StorageBinding` and `RenderAttachment`.
 - **`ShaderStage`:** `Vertex`, `Fragment` and `Compute`.
 - **`ColorWriteMask`:** `None`, `Red`, `Green`, `Blue`, `Alpha` and `All`.
@@ -528,7 +528,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   A pass dropped unended takes its encoder with it, and nothing is recorded.
   - **`RenderPassDescriptor.make()`,** then `color(attachment:)` for each colour attachment in order, `emptyColor()`
     for one left empty (WebGPU's `null`, as a pipeline's `emptyTarget()`), `depthStencil(attachment:)` and
-    `label(text:)`. Occlusion queries and timestamps come with GPU-6.
+    `label(text:)`; and for queries, below, `occlusionQuerySet(querySet:)` and `timestampWrites(writes:)`.
   - **`ColorAttachment.make(view:, load:, store:)`:** `LoadOp { Clear(color), Load }` and `StoreOp { Store, Discard }`;
     then `resolveTarget(view:)` and `depthSlice(slice:)`. `ColorAttachment.clearing(view:, color:)` is the common case,
     cleared and stored. A `Color` is made memberwise: `Color.of(r:, g:, b:, a:)`.
@@ -567,7 +567,8 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   - `setBlendConstant(color:)`, `setViewport(x:, y:, width:, height:, minDepth:, maxDepth:)`,
     `setScissorRect(x:, y:, width:, height:)` and `setStencilReference(reference:)`;
   - `draw(vertexCount:, instanceCount:, firstVertex:, firstInstance:)` and `drawIndexed(indexCount:, instanceCount:,
-    firstIndex:, baseVertex:, firstInstance:)`.
+    firstIndex:, baseVertex:, firstInstance:)`;
+  - `beginOcclusionQuery(queryIndex:)` and `endOcclusionQuery()`, below.
 
   Where a browser would throw (decision 9):
   - **Clamped,** so WebGPU refuses them as it refuses the number given: a slot, a group index or a scissor value at
@@ -594,7 +595,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   scatter.dispatchWorkgroups(workgroupCountX: groups, workgroupCountY: 1, workgroupCountZ: 1);
   CommandEncoder next = give scatter.end();
   ```
-  - `ComputePassDescriptor.make()`, with `label(text:)`. Timestamps come with GPU-6.
+  - `ComputePassDescriptor.make()`, with `label(text:)` and `timestampWrites(writes:)`, below.
   - A pass dropped unended takes its encoder with it; nothing is recorded, and nothing reported.
 - **The compute pass's commands,** each WebGPU's, its errors reported at `encoder.finish()`:
   - `setPipeline(pipeline:)`;
@@ -634,6 +635,38 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   - What WebGPU refuses is a validation error on both legs: rows or images closer than the texels need, data too
     short, a region past the texture, a texture without `CopyDst`, multisampled or of a depth format, a mip level or an
     aspect it lacks, an invalid texture. An offset past 2^53 - 1 is clamped, where a browser would throw.
+
+## Queries
+
+A set of queries is written by a pass, resolved into a buffer by its encoder, and read as any buffer is (WebGPU's
+`GPUQuerySet`; AGENTS.gpu.md item 21).
+
+- **`device.createQuerySet(descriptor:) -> QuerySet`,** from `QuerySetDescriptor.make(kind:, count:)` with
+  `label(text:)`. `kind` is WebGPU's `type`, a word kama keeps: `QueryType { Occlusion, Timestamp }`. A `QuerySet` is a
+  copy-is-`AddRef` resource with `adopt` and `raw`, and answers `kind()` and `count()`.
+  - A count past 4,096 is WebGPU's validation error. A count of 0 is wgpu's too, natively and in Firefox, where Chrome
+    takes it.
+  - Timestamps need `Feature::TimestampQuery`. Without it a set of them is refused in the package's words, where a
+    browser throws (decision 9), and the set handed back is invalid.
+- **Occlusion queries** count the samples drawn that pass every depth and stencil test. The pass's description names
+  their set (`occlusionQuerySet(querySet:)`), and the pass opens and closes each: `beginOcclusionQuery(queryIndex:)`,
+  the draws, `endOcclusionQuery()`. One is open at a time, and each is written once a pass. WebGPU promises 0 where no
+  sample passed and not 0 where one did, and no more.
+- **Timestamps** are the times a pass begins and ends, a render pass or a compute pass:
+  `timestampWrites(writes: PassTimestampWrites.both(querySet:, beginningOfPassWriteIndex:, endOfPassWriteIndex:))`, or
+  `PassTimestampWrites.beginning(querySet:, beginningOfPassWriteIndex:)` or `.end(querySet:, endOfPassWriteIndex:)` for
+  one alone. Neither, which WebGPU refuses, cannot be written.
+- **`encoder.resolveQuerySet(querySet:, firstQuery:, queryCount:, destination:, destinationOffset:)`** writes the
+  results into a buffer made with `QueryResolve`, a little-endian uint64 each, at an offset that is a multiple of 256.
+- **A timestamp counts nanoseconds on every leg:** natively the instance asks wgpu to convert the GPU's own ticks as
+  they are resolved. Only a difference of two means anything, and WebGPU lets one be odd: a program drops a pass whose
+  end reads before its beginning. Chrome rounds each to 100 microseconds unless its WebGPU developer features are on.
+- **What nothing has written** reads 0, an occlusion query on every leg and a timestamp in a browser. Natively a
+  timestamp not yet written reads as the time its set was made.
+- Every other misuse is a validation error at `finish()` on both legs: a query past its set or of the other kind, one
+  opened twice, left open, or with no set; one query at both a pass's ends; a resolve past its set or its buffer, at an
+  offset off 256, or into a buffer without `QueryResolve`. A number a browser would throw on, or one webgpu.h reads as
+  "none", is clamped to one WebGPU refuses.
 
 ## Surfaces
 

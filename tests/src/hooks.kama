@@ -6,7 +6,7 @@
 
 export { addDeviceRef, addSurfaceRef, addViewRef, statesAlive, windowRecords, minimise, heapInUse, compileWorkersAlive,
           pipelinesAlive, compilePause, destroyDevice, commandBuffersKept, privateBytes, openGlAdapters, hardwareAdapters,
-          wgpuNativeMajor, madeUsage };
+          wgpuNativeMajor, madeUsage, timestampPeriod };
 
 extern "gpuseam.h";
 extern "winseam.h";
@@ -20,6 +20,7 @@ extern fn int32 gputests_opengl_adapters(UnsafePtr instance);
 extern fn int32 gputests_hardware_adapters(UnsafePtr instance);
 extern fn int32 gputests_wgpu_native_major();
 extern fn uint64 gputests_texture_usage(UnsafePtr texture);
+extern fn float32 gputests_timestamp_period(UnsafePtr queue);
 
 extern fn void wgpuDeviceAddRef(UnsafePtr device);
 extern fn void wgpuDeviceDestroy(UnsafePtr device);
@@ -56,6 +57,9 @@ unsafe fn int32 hardwareAdapters(UnsafePtr instance) { return gputests_hardware_
 unsafe fn int32 wgpuNativeMajor() { return gputests_wgpu_native_major(); }
 // The usage a texture was made with, as the backend holds it, past the package's `usage()`, which reports the asked one.
 unsafe fn uint64 madeUsage(UnsafePtr texture) { return gputests_texture_usage(texture: texture); }
+// Natively, the nanoseconds a timestamp's tick is on `queue` (wgpuQueueGetTimestampPeriod); -1 on the web, whose timestamps are
+// nanoseconds.
+unsafe fn float32 timestampPeriod(UnsafePtr queue) { return gputests_timestamp_period(queue: queue); }
 // The compile isolates alive natively, across every device (0 on the web, where the browser compiles).
 unsafe fn int64 compileWorkersAlive() { return gpuseam_compile_workers_alive(); }
 // The asynchronous pipeline requests' slots and jobs alive.

@@ -2016,6 +2016,47 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       backends' mutation; the flags are unobservable here, since the safe API draws no indirect call, and are kept
       only so nothing else of the default changes.
 
+21. **Built on 2026-12-30: queries and timestamps (GPU-6)** (kama 0.9.1126), for `@kama/graphics`' culling on the GPU,
+    which starts with reading what a pass costs. Decided by the owner before it was built: one release with GPU-7,
+    0.2.0; one `QuerySet` type made with its kind, as WebGPU, webgpu.h and Rust's wgpu have it, a wrong kind being a
+    validation error, never a type for each kind; and a timestamp inside a pass (`WriteTimestamp`) left to GPU-10, since
+    WebGPU has none.
+    - **Measured before building** (kyoten's `.scratch/gpu67/`, `probe.c` on an RTX 4090 and on llvmpipe over Vulkan,
+      `page.html` in the pinned Chrome for Testing 157 and Firefox 160):
+      - **Natively a query nothing has written hangs the GPU as it is resolved,** on NVIDIA's Vulkan driver, and so does
+        one written only by commands that were never submitted. On llvmpipe it reads what the memory last held. Every
+        browser reads 0. wgpu copies with Vulkan's WAIT flag and does not track what was written until its 30 (its
+        #9664), and wgpu-native is on 29.
+      - **The web's glue refuses a pass timed at one end:** emdawnwebgpu hands the browser webgpu.h's "none", 2^32 - 1,
+        as the index, on Dawn's `main` too on this day. Both browsers take the key left out. It drops a set's label.
+      - Without the timestamp feature `createQuerySet` throws in both browsers. Every other misuse is a validation
+        error on every leg, and nothing else in queries ends a native program.
+    - **So natively the package writes every query of a new set once** (`write_each_query`, `csrc/gpuseam.c`), by commands
+      it submits: an occlusion query that counts nothing, and empty compute passes timed at their ends. On the 4090 a set
+      of 2 timestamps takes 0.15 ms and one of 4,096 about 100, one of 4,096 occlusion queries 0.5. What it costs is
+      paid once, at the set's making. Set aside: tracking what each encoder wrote, which cannot know what was submitted,
+      or in what order; and saying in the SPEC that a program must not, where the mistake hangs a machine's GPU.
+    - **Nanoseconds natively through wgpu's own flag** (`WGPUInstanceFlag_AutomaticTimestampNormalization`), by "web
+      first, native at parity", for the owner to object to: no program multiplies by a period. Where the GPU's clock
+      counts nanoseconds already, as both adapters here, wgpu makes nothing for it. Elsewhere it makes one compute
+      pipeline with each device: that shader took 4.4 to 5.9 ms on the 4090 and 0.9 on llvmpipe, with the driver's cache
+      off, where opening a device takes 70 to 85 and 16. **The flag was not seen red here,** since the period is 1 without
+      it on both adapters: the case that holds it is `a timestamp counts nanoseconds natively, as in a browser`, on a
+      machine whose GPU counts otherwise.
+    - **A known fault natively, not worked around:** wgpu before 31 writes a pass's beginning at the bottom of the pipe on
+      Vulkan, so on a GPU busy with other work a pass can read as taking almost no time (its #10837, 0.03 to 2.6 % of
+      passes measured there). A reader takes many frames, never one.
+    - **The cases** (`tests/src/queries.kama`, on `tests/src/bench.kama`, which GPU-7's share): 45 natively. Red first on
+      a plain pass-through: never-written queries hung the 4090 and read `1065353216` on llvmpipe; one-ended times failed
+      in both browsers, and Chrome's words named an unlabelled set.
+    - **Mutations: 37 of 37 caught,** 27 natively and 10 in the browsers (kyoten's `.scratch/gpu67/mutate.py`, `m6.py`).
+      Four were first not caught: a render pass's times not passed, since the times written at the set's making stood
+      in for them, so the passes now follow timed work; a beginning at 2^32 - 1; the package's own errors on a lost
+      device reaching the channel; and the glue's stand-in left on the encoder, so an untimed pass follows.
+    - **Firefox reports an uncaptured error once a device for each message** (`Device::CheckNewWarning`, read in its
+      source): a program that draws the same mistake every frame hears of it once there, and a case whose error words
+      an earlier one's hears nothing.
+
 - **This package's own documents,** above: the SPEC, the ROADMAP and its detail, COVERAGE.md, and the CHANGELOG.
 - **The design started as kama's:** `../kama/docs/ROADMAP_DETAIL.md` § 8, at the anchor `s8-gpu-wrapper`. Read it
   before writing code. A departure the production bar needs is made here and recorded above with its reason.

@@ -3,6 +3,16 @@
 All notable changes to `@kama/gpu`. The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] — unreleased
+
+- **New: queries and timestamps** (2026-12-30, kama 0.9.1126; AGENTS.gpu.md item 21, GPU-6).
+  `device.createQuerySet(descriptor:)` makes a `QuerySet` of occlusion queries or timestamps. A render pass counts the
+  samples that show between `beginOcclusionQuery(queryIndex:)` and `endOcclusionQuery()`; either kind of pass writes the
+  time it begins and ends with `timestampWrites(writes: PassTimestampWrites.both(…))`, or one alone; and
+  `encoder.resolveQuerySet(…)` writes them into a buffer made with the new `BufferUsage::QueryResolve`. A timestamp counts
+  nanoseconds on every leg. Natively every query is written once as its set is made, since wgpu-native v29 hangs an
+  NVIDIA GPU on resolving one that never was.
+
 ## [0.1.1] — 2026-12-25
 
 A compatibility release. 0.1.0 does not compile on kama 0.9.1156 and later, so on no kama release since 0.9.1232;

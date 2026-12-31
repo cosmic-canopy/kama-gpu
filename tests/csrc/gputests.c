@@ -28,12 +28,14 @@ int64_t gputests_command_buffers_kept(void *instance) { (void)instance; return -
 int64_t gputests_private_bytes(void) { return -1; }
 #include <webgpu/webgpu.h>
 int32_t gputests_wgpu_native_major(void) { return -1; }
+float gputests_timestamp_period(void *queue) { (void)queue; return -1.0f; }
 uint64_t gputests_texture_usage(void *texture) { return wgpuTextureGetUsage((WGPUTexture)texture); }
 #else
 #include <string.h>
 #include <webgpu/wgpu.h>
 
 int32_t gputests_wgpu_native_major(void) { return (int32_t)(wgpuGetVersion() >> 24); }
+float gputests_timestamp_period(void *queue) { return wgpuQueueGetTimestampPeriod((WGPUQueue)queue); }
 uint64_t gputests_texture_usage(void *texture) { return wgpuTextureGetUsage((WGPUTexture)texture); }
 
 int64_t gputests_command_buffers_kept(void *instance) {

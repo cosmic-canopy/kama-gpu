@@ -252,4 +252,7 @@ release on wgpu 30 or later is out:
 - the facts' `rodepth` holds its second half, a Direct3D 12 device that keeps working, and the package then holds
   nothing by itself, as its version check says; the seam's check, the pass's held aspects, the pipeline's and the
   view's facts read for them and their cases go;
+- a new query set is no longer written once natively, `write_each_query` going, since wgpu 30 resolves a query nothing
+  wrote to 0 (its #9664; [AGENTS.gpu.md](AGENTS.gpu.md) item 21). wgpu 31 writes a pass's beginning timestamp before its
+  work on Vulkan (its #10837);
 - the other facts that pin a wgpu-native gap are read again on it.

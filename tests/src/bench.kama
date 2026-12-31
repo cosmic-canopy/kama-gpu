@@ -1,0 +1,276 @@
+// What GPU-6's and GPU-7's cases share: an instance, an adapter and a device opened a step a tick, given the features
+// asked for that the adapter offers; the channel waited on and read; buffers, modules, pipelines and encoders made on the
+// device; and a buffer read back. A run keeps its own cases and moves a bench on through its stages: 0 to 2 are the
+// opening's, FIRST is the first of the run's, and DONE the last.
+//
+// A read waits by the clock, never blocking on the device: a GPU that hangs, as one does natively resolving a query
+// nothing wrote (AGENTS.gpu.md item 21), then fails its case rather than the whole run.
+//
+// Firefox reports an uncaptured error once a device for each message it words (its `Device::CheckNewWarning`): a case
+// whose error reads as an earlier case's did hears nothing there, so each names a size or a number of its own.
+
+import {
+    core::println,
+    std::collections::DynamicArray, std::time::Instant, std::time::monotonicNow,
+    gpu::Instance, gpu::AdapterOptions, gpu::AdapterRequest, gpu::AdapterStatus, gpu::PowerPreference, gpu::FeatureSet,
+    gpu::Feature, gpu::DeviceOptions,
+    gpu::Device, gpu::Queue, gpu::DeviceRequest, gpu::DeviceStatus, gpu::GpuError, gpu::DeviceErrors,
+    gpu::CommandEncoder, gpu::CommandBuffer, gpu::Buffer, gpu::BufferDescriptor, gpu::BufferUsage, gpu::BufferRead,
+    gpu::ReadStatus, gpu::ShaderModule, gpu::ShaderModuleDescriptor,
+    Verdicts, readOptions,
+};
+export { Bench, FIRST, DONE };
+
+comptime int32 FIRST = 10;
+comptime int32 DONE = 999;
+comptime int32 SETTLE = 60;             // the most ticks a case waits for an error the browser owes
+comptime int32 QUIET = 10;              // the ticks a case waits to see that no error comes
+comptime int64 READ_WAIT_MS = 20000;    // the longest a read is waited for: natively a tick is no time
+
+// The features of `asked` that `offered` has.
+fn FeatureSet both(FeatureSet asked, FeatureSet offered) {
+    FeatureSet out = FeatureSet.empty();
+    if (asked.has(feature: Feature::TimestampQuery) && offered.has(feature: Feature::TimestampQuery)) { out = out.with(feature: Feature::TimestampQuery); }
+    if (asked.has(feature: Feature::IndirectFirstInstance) && offered.has(feature: Feature::IndirectFirstInstance)) { out = out.with(feature: Feature::IndirectFirstInstance); }
+    return out;
+}
+
+fn string reportsSaid(const ref DeviceErrors errs) {
+    isize n = errs.reports().length();
+    if (n == 0) { return "nothing"; }
+    string first = errs.reports()[0].message();
+    return "${n} report(s), the first: ${first}";
+}
+
+type resource Bench {
+    string cases;            // whose cases they are, in a failure's words: "query"
+    bool optional;           // `--adapter-optional`: no adapter here is a skip
+    FeatureSet asked;
+    int32 stage = 0;
+    int32 waited = 0;
+    Instant since = monotonicNow();
+    Verdicts found;
+    Optional<Instance> instance = Optional::None;
+    Optional<AdapterRequest> adapterRequest = Optional::None;
+    Optional<DeviceRequest> deviceRequest = Optional::None;
+    Optional<Device> device = Optional::None;
+    Optional<Queue> queue = Optional::None;
+    Optional<Buffer> readable = Optional::None;
+    Optional<BufferRead> reading = Optional::None;
+    DynamicArray<uint8> bytes;   // what the last read held
+    string lastWords = "";       // the last error's words
+
+    public ctor make(string cases, bool adapterOptional, FeatureSet features) {
+        this.cases = give cases;
+        this.optional = adapterOptional;
+        this.asked = features;
+        this.found = Verdicts.make();
+        this.bytes = DynamicArray.empty();
+    }
+
+    public fn ref Verdicts verdicts() { return this.found; }
+    public fn void verdict(const ref string name, string why) { this.found.add(name: copy name, why: give why); }
+    public const fn int32 at() { return this.stage; }
+    public fn void next(int32 to) { this.stage = to; this.waited = 0; this.since = monotonicNow(); }
+    // A tick has passed.
+    public fn void tick() { this.waited = this.waited + 1; }
+    public const fn string words() { return copy this.lastWords; }
+
+    // ---- opening ----
+
+    // The stages before FIRST: an instance, its adapter, a device.
+    public unsafe fn void opening() {
+        if (this.stage == 0) { this.open(); }
+        else if (this.stage == 1) { this.awaitAdapter(); }
+        else { this.awaitDevice(); }
+    }
+
+    unsafe fn void open() {
+        Result<Instance, GpuError> made = Instance.make();
+        match (give made) {
+            case Ok(value: inst): {
+                this.adapterRequest = Optional::Some(value: inst.requestAdapter(options: AdapterOptions.make(power: PowerPreference::Default)));
+                this.instance = Optional::Some(value: give inst);
+                this.next(to: 1);
+            }
+            case Err(error: e): { string why = e.message(); this.verdict(name: "an instance for the " + this.cases + " cases", why: give why); this.next(to: DONE); }
+        };
+    }
+
+    unsafe fn void awaitAdapter() {
+        AdapterStatus s = match (this.adapterRequest) {
+            case Some(value: r): r.poll();
+            case None: AdapterStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (!pending) { this.adapterRequest = Optional::None; }
+        match (give s) {
+            case Pending: { }
+            case Ready(adapter: a): {
+                DeviceOptions o = readOptions();
+                o.features = both(asked: this.asked, offered: a.features());
+                this.deviceRequest = Optional::Some(value: a.requestDevice(options: o));
+                this.next(to: 2);
+            }
+            case Failed(error: e): {
+                bool none = match (e) { case NoAdapter(words: w): true; case _: false; };
+                if (none && this.optional) {
+                    println(s: "skip the " + this.cases + " cases: there is no WebGPU adapter here (--adapter-optional)");
+                } else {
+                    string why = e.message();
+                    this.verdict(name: "an adapter for the " + this.cases + " cases", why: give why);
+                }
+                this.next(to: DONE);
+            }
+        };
+    }
+
+    unsafe fn void awaitDevice() {
+        DeviceStatus s = match (this.deviceRequest) {
+            case Some(value: r): r.poll();
+            case None: DeviceStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (!pending) { this.deviceRequest = Optional::None; }
+        match (give s) {
+            case Pending: { }
+            case Ready(device: d, queue: q): {
+                this.device = Optional::Some(value: give d);
+                this.queue = Optional::Some(value: give q);
+                this.next(to: FIRST);
+            }
+            case Failed(error: e): { string why = e.message(); this.verdict(name: "a device for the " + this.cases + " cases", why: give why); this.next(to: DONE); }
+        };
+    }
+
+    // ---- the device, once it is there ----
+
+    public fn ref Device gpu() {
+        match (this.device) {
+            case Some(value: d): { return d; }
+            case None: { panic(msg: "a bench's device is there from its stage FIRST"); }
+        };
+    }
+    public fn ref Queue line() {
+        match (this.queue) {
+            case Some(value: q): { return q; }
+            case None: { panic(msg: "a bench's queue is there from its stage FIRST"); }
+        };
+    }
+    public unsafe fn bool has(Feature feature) { return this.gpu().features().has(feature: feature); }
+
+    // A buffer, labelled, holding `words` if any, each a little-endian u32.
+    public unsafe fn Buffer buffer(uint64 size, BufferUsage usage, string label, const ref DynamicArray<uint32> words) {
+        BufferDescriptor bd = BufferDescriptor.make(size: size, usage: usage);
+        bd.label(text: give label);
+        Buffer b = this.gpu().createBuffer(descriptor: give bd);
+        if (words.length() > 0) {
+            DynamicArray<uint8> list = DynamicArray.empty();
+            for (isize i = 0; i < words.length(); i = i + 1) {
+                uint32 v = words[i];
+                list.add(item: truncate<uint8>(v));
+                list.add(item: truncate<uint8>(v >> 8));
+                list.add(item: truncate<uint8>(v >> 16));
+                list.add(item: truncate<uint8>(v >> 24));
+            }
+            this.line().writeBuffer(buffer: b, offset: 0, data: list.view());
+        }
+        return b;
+    }
+    public unsafe fn Buffer emptyBuffer(uint64 size, BufferUsage usage, string label) {
+        DynamicArray<uint32> none = DynamicArray.empty();
+        return this.buffer(size: size, usage: usage, label: give label, words: none);
+    }
+    public unsafe fn ShaderModule shader(string wgsl, string label) {
+        ShaderModuleDescriptor md = ShaderModuleDescriptor.make(wgsl: give wgsl);
+        md.label(text: give label);
+        return this.gpu().createShaderModule(descriptor: give md);
+    }
+    public unsafe fn CommandEncoder encoder() { return this.gpu().createCommandEncoder(); }
+    // A refused recording finished and dropped unsubmitted: a browser would report its submit as a second error.
+    public unsafe fn void unsent(CommandEncoder encoder) { CommandBuffer done = give encoder.finish(); }
+    public unsafe fn void submitted(CommandEncoder encoder) {
+        CommandBuffer done = give encoder.finish();
+        this.line().submit(commands: give done);
+    }
+
+    // ---- the channel ----
+
+    // An empty command buffer submitted: on the web, what lets a pending error through to the channel.
+    unsafe fn void flush() { this.submitted(encoder: this.encoder()); }
+
+    // Once QUIET ticks have passed, the channel holds nothing.
+    public unsafe fn void awaitNone(const ref string name, int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        if (this.waited < QUIET) { return; }
+        DeviceErrors errs = this.gpu().takeErrors();
+        this.verdict(name: name, why: errs.isEmpty() ? "" : "the channel holds " + reportsSaid(errs: errs));
+        this.next(to: next);
+    }
+
+    // Once an error arrives, or SETTLE ticks pass: one validation error, whose words hold `saying` ("" for any words).
+    public unsafe fn void awaitOne(const ref string name, const ref string saying, int32 next) {
+        if (this.waited == 1) { this.flush(); }
+        DeviceErrors errs = this.gpu().takeErrors();
+        if (errs.isEmpty() && this.waited < SETTLE) { return; }
+        string why = "";
+        this.lastWords = "";
+        if (errs.reports().length() != 1) {
+            why = "want one error; " + reportsSaid(errs: errs);
+        } else {
+            this.lastWords = errs.reports()[0].message();
+            bool validation = match (errs.reports()[0].kind()) { case Validation: true; case _: false; };
+            if (!validation) { why = "not a validation error: " + this.lastWords; }
+            else if (!saying.isEmpty() && !this.lastWords.contains(substring: saying)) { why = "its words do not say '" + saying + "': " + this.lastWords; }
+        }
+        this.verdict(name: name, why: give why);
+        this.next(to: next);
+    }
+
+    // ---- reading back ----
+
+    // `source`'s first `size` bytes copied into a readable buffer and mapped, for `readDone`.
+    public unsafe fn void read(const ref Buffer source, uint64 size) {
+        Buffer to = this.emptyBuffer(size: size, usage: BufferUsage::MapRead | BufferUsage::CopyDst, label: "read back");
+        CommandEncoder enc = this.encoder();
+        enc.copyBufferToBuffer(source: source, sourceOffset: 0, destination: to, destinationOffset: 0, size: size);
+        this.submitted(encoder: give enc);
+        this.mapped(from: give to, size: size);
+    }
+    // `from`, a readable buffer something submitted fills, mapped for `readDone`.
+    public unsafe fn void mapped(Buffer from, uint64 size) {
+        this.reading = Optional::Some(value: from.mapRead(offset: 0, size: size));
+        this.readable = Optional::Some(value: give from);
+    }
+
+    // None while the read is pending; then "" with its bytes kept for `word32` and `word64`, or why it failed.
+    public unsafe fn Optional<string> readDone() {
+        this.gpu().poll(wait: false);
+        ReadStatus s = match (this.reading) {
+            case Some(value: r): r.poll();
+            case None: ReadStatus::Failed(error: GpuError::Taken);
+        };
+        bool pending = match (s) { case Pending: true; case _: false; };
+        if (pending && this.since.elapsed().asMillis() < READ_WAIT_MS) { return Optional::None; }
+        string why = match (s) {
+            case Pending: "the GPU did not finish within 20 s";
+            case Failed(error: e): e.message();
+            case Ready: "";
+        };
+        this.bytes = DynamicArray.empty();
+        if (why.isEmpty()) {
+            match (this.reading) { case Some(value: r): { this.bytes = r.bytes(); } case None: { } };
+        }
+        this.reading = Optional::None;
+        this.readable = Optional::None;
+        return Optional::Some(value: give why);
+    }
+    public const fn uint32 word32(isize index) {
+        isize at = index * 4;
+        return cast<uint32>(this.bytes[at]) | (cast<uint32>(this.bytes[at + 1]) << 8) | (cast<uint32>(this.bytes[at + 2]) << 16)
+            | (cast<uint32>(this.bytes[at + 3]) << 24);
+    }
+    public const fn uint64 word64(isize index) {
+        return cast<uint64>(this.word32(index: index * 2)) | (cast<uint64>(this.word32(index: index * 2 + 1)) << 32);
+    }
+}

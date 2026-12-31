@@ -13,7 +13,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 - wgpu-native's wgpu.h `7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284`
 - emdawnwebgpu's webgpu.h `84523a6069f16faef986f5264b0e5d5543b98df4b65a6795787d8e6c09075177`
 
-**webgpu.h: 106 of 207 called.** On both legs, 106 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
+**webgpu.h: 116 of 207 called.** On both legs, 116 of 202; only in wgpu-native's, 0 of 0; only in emdawnwebgpu's, 0 of 5.
 
 **wgpu.h, wgpu-native's own extensions, apart: 2 of 22 called.**
 
@@ -48,7 +48,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuSupportedWGSLLanguageFeaturesFreeMembers` | both | no |
 | `wgpuAdapterPropertiesSubgroupMatrixConfigsFreeMembers` | emdawnwebgpu | no |
 
-### Devices, 5 of 10
+### Devices, 6 of 10
 
 | Function | Legs | Called |
 |---|---|---|
@@ -58,7 +58,7 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuDeviceGetLimits` | both | yes |
 | `wgpuDeviceGetLostFuture` | both | no |
 | `wgpuDeviceGetQueue` | both | yes |
-| `wgpuDeviceHasFeature` | both | no |
+| `wgpuDeviceHasFeature` | both | yes |
 | `wgpuDeviceSetLabel` | both | no |
 | `wgpuDeviceAddRef` | both | yes |
 | `wgpuDeviceRelease` | both | yes |
@@ -249,21 +249,21 @@ From three headers, each by the sha256 of its text with LF line endings:
 | `wgpuComputePassEncoderAddRef` | both | no |
 | `wgpuComputePassEncoderRelease` | both | yes |
 
-### Queries and timestamps, 0 of 13
+### Queries and timestamps, 9 of 13
 
 | Function | Legs | Called |
 |---|---|---|
-| `wgpuCommandEncoderResolveQuerySet` | both | no |
+| `wgpuCommandEncoderResolveQuerySet` | both | yes |
 | `wgpuCommandEncoderWriteTimestamp` | both | no |
-| `wgpuDeviceCreateQuerySet` | both | no |
+| `wgpuDeviceCreateQuerySet` | both | yes |
 | `wgpuQuerySetDestroy` | both | no |
-| `wgpuQuerySetGetCount` | both | no |
-| `wgpuQuerySetGetType` | both | no |
-| `wgpuQuerySetSetLabel` | both | no |
-| `wgpuQuerySetAddRef` | both | no |
-| `wgpuQuerySetRelease` | both | no |
-| `wgpuRenderPassEncoderBeginOcclusionQuery` | both | no |
-| `wgpuRenderPassEncoderEndOcclusionQuery` | both | no |
+| `wgpuQuerySetGetCount` | both | yes |
+| `wgpuQuerySetGetType` | both | yes |
+| `wgpuQuerySetSetLabel` | both | yes |
+| `wgpuQuerySetAddRef` | both | yes |
+| `wgpuQuerySetRelease` | both | yes |
+| `wgpuRenderPassEncoderBeginOcclusionQuery` | both | yes |
+| `wgpuRenderPassEncoderEndOcclusionQuery` | both | yes |
 | `wgpuComputePassEncoderWriteTimestamp` | emdawnwebgpu; wgpu.h natively | no |
 | `wgpuRenderPassEncoderWriteTimestamp` | emdawnwebgpu; wgpu.h natively | no |
 

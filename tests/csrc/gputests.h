@@ -37,4 +37,8 @@ int32_t gputests_wgpu_native_major(void);
 // The usage a texture was made with, as the backend holds it: past the package, which reports the usage asked for.
 uint64_t gputests_texture_usage(void *texture);
 
+// Natively, the nanoseconds a timestamp's tick is on `queue` (wgpuQueueGetTimestampPeriod); -1 on the web, whose
+// timestamps are nanoseconds.
+float gputests_timestamp_period(void *queue);
+
 #endif

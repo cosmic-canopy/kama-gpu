@@ -221,6 +221,18 @@ const uint8_t *gpuseam_state_lost_message(gpuseam_state *state);
 // browser refuses the submit itself. `state` may be NULL (an encoder adopted from elsewhere): never marked.
 WGPUCommandBuffer gpuseam_encoder_finish(WGPUCommandEncoder encoder, gpuseam_state *state, int32_t *failed);
 
+// ---- queries ----
+
+// `wgpuDeviceCreateQuerySet`, and natively every query of the set written once, by commands submitted here: wgpu before
+// 30 resolves a query nothing has written by copying it as it is, where WebGPU reads 0, and on NVIDIA's Vulkan driver the
+// copy waits for a write that never comes, hanging the GPU (AGENTS.gpu.md item 21). `state` is the device's, or NULL.
+WGPUQuerySet gpuseam_create_query_set(WGPUDevice device, gpuseam_state *state, const WGPUQuerySetDescriptor *descriptor);
+
+// `wgpuCommandEncoderBeginComputePass` and `wgpuCommandEncoderBeginRenderPass`, a pass's timestamps left unwritten at one
+// end said to a browser as WebGPU says it, where emdawnwebgpu hands it 2^32 - 1 (js/gpuseam.js).
+WGPUComputePassEncoder gpuseam_begin_compute_pass(WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *descriptor);
+WGPURenderPassEncoder gpuseam_begin_render_pass(WGPUCommandEncoder encoder, const WGPURenderPassDescriptor *descriptor);
+
 // ---- driving the callbacks ----
 
 // Natively, let `device` finish queued work and fire its callbacks (`wait`: block until the queue is empty). On the web
