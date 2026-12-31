@@ -204,6 +204,9 @@ fn string answered(const ref FeatureSet has) {
     return gap.isEmpty() ? "it lists none of webgpu.h's features" : "";
 }
 
+@compileFor(ARCH_WASM32) fn bool isNative() { return false; }
+@compileFor(!ARCH_WASM32) fn bool isNative() { return true; }
+
 // The first feature `offered` has that `given` lacks, or "".
 fn string missingFrom(const ref FeatureSet given, const ref FeatureSet offered) {
     DynamicArray<Feature> all = DynamicArray.empty();
@@ -578,6 +581,12 @@ unsafe fn bool noFallbackAdapter() { return hasFlag(flag: "--no-fallback-adapter
 // flag fails the run, so it never hides DXC.
 unsafe fn bool noDxc() { return hasFlag(flag: "--no-dxc"); }
 
+// `--raced-times`: a browser that resolves a pass's timestamps before the GPU has written them (Firefox 160 on macOS, whose
+// WebGPU is wgpu's: its #11237), so that a time reads 0 or an older one's, is held to one read wrong, where every other leg
+// is held to times in order. Natively the package offers no timestamps there. Only Firefox's leg on macOS passes it, and the
+// day Firefox waits for them its case fails and the flag goes.
+unsafe fn bool racedTimes() { return hasFlag(flag: "--raced-times"); }
+
 type resource Check implements App {
     Optional<Instance> instance = Optional::None;
     Optional<AdapterPool> pool = Optional::None;      // the adapters, one for each device below
@@ -875,7 +884,7 @@ type resource Check implements App {
     // GPU-6's query cases (tests/src/queries.kama), a step this tick, their verdicts reported here.
     unsafe fn void queryStep() {
         Optional<QueryRun> taken = replace(place: this.queryRun, with: Optional::None);
-        QueryRun pending = match (give taken) { case Some(value: r): give r; case None: QueryRun.make(adapterOptional: adapterOptional()); };
+        QueryRun pending = match (give taken) { case Some(value: r): give r; case None: QueryRun.make(adapterOptional: adapterOptional(), racedTimes: racedTimes()); };
         bool done = pending.step();
         isize i = 0;
         while (i < pending.verdicts().count()) {
@@ -970,6 +979,11 @@ type resource Check implements App {
         string description = info.description();
         println(s: "info the adapter: ${description}");
         this.verdict(name: "the adapter names its backend", why: named ? "" : "its backend is Undefined or Null");
+        bool metal = match (backend) { case Metal: true; case _: false; };
+        if (metal && isNative()) {
+            this.verdict(name: "natively a Metal adapter offers no timestamp queries, which wgpu resolves before they are written (its #11237)",
+                         why: primary.features().has(feature: Feature::TimestampQuery) ? "it offers them" : "");
+        }
         Limits limits = primary.limits();
         Limits defaults = Limits.defaults();
         string below = meets(have: limits, want: defaults, lacked: noImmediates());

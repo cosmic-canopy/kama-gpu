@@ -2119,6 +2119,34 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
 - **The starting code** is the WebGPU bindings the owner's games already wrote. What each assumes is in
   `../kyoten/docs/research/harvest.md` § 4 (`wgpugen`) and § 5 (the GPU device, the frame loop and capture).
 
+24. **Built on 2026-12-31: natively a Mac offers no timestamps** (kama 0.9.1232), found by the first run of item 21's
+    cases on a real Apple GPU, kyoten's Mac Mini (an M4), before 0.1.2 was published. The owner's answer, of three: off
+    there and published; published as it was with the fault written down, where a program that did not read of it had wrong
+    times and no error; or held until wgpu's fix, which has no date.
+    - **CI had been green on macOS's runner,** most likely since its virtual GPU offers no timestamps and the cases skip.
+      A green leg there says nothing of a feature the runner lacks.
+    - **Measured** (kyoten's Mac, wgpu-native v29.0.1.1, a C probe of one or two compute passes of about 10 ms, timed at
+      both ends, 100 times each). Read 0 at least once: resolved by a submit straight after the passes' own, 42 of 100
+      with one pass and 78 with two; in the same commands no better; after the CPU has waited for the GPU, 0 and 0. It is
+      wgpu's #11237, its fix (#11593) open. Dawn had the same race and waits on an `MTLSharedEvent` inside the commands.
+    - **Set aside: curing it here.** The same event signalled and waited on in a command buffer of the package's own,
+      between the passes' and the resolve's on wgpu's queue, changed nothing (36 and 82 of 100), and wgpu gives no way into
+      its own command buffers. A CPU wait at each resolve cures it and stops the frame.
+    - **A second fault:** the 33rd set of timestamps alive at once loses the device, natively and, by the same signs, in
+      Firefox, where a set lives until it is collected. Metal gives 32.
+    - **So `gpuseam_adapter_features` leaves the feature out on Metal,** and everything after follows as on any GPU without
+      it: a device asked for it is refused in the package's words. GPU-22 offers it again. A stopgap, until wgpu's fix.
+    - **Four of item 21's cases held what an NVIDIA card does,** and failed in Chrome on this Mac, whose Dawn has no race. An
+      Apple GPU gives a pass that runs no shader no time: a compute pass of nothing reads 0 at both ends, and a render pass
+      that draws nothing 0 at its end. And passes that need nothing of one another overlap, so a render pass began before
+      the compute pass ahead of it ended. The timed passes now each do some work, and the render passes draw from what the
+      compute pass wrote. And a GPU raises its clock as it works: two passes took 1.3 times the first, in one run of two,
+      where a case held them to over 1.5, so it holds each one-ended time against a pass timed whole between them.
+    - **Mutations: 4 of 4 caught.** The feature offered on Metal as wgpu offers it, natively; a one-ended time written at its
+      pass's other end, each way, in Chrome; and Firefox held to times in order, without the flag.
+    - **Firefox's leg on a Mac passes `--raced-times`,** and is held to a time read wrong within 12 measurements, so the day
+      Firefox waits the case fails and the flag goes.
+
 ## Rules
 
 - **Never edit `../kama` from here.** A compiler or std gap goes in [KAMA_GAPS.md](KAMA_GAPS.md), with a minimal repro

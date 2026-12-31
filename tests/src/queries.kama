@@ -5,7 +5,11 @@
 // and one given timestamps, where the adapter offers them.
 //
 // WebGPU leaves a timestamp's value to the implementation and says it may be odd: "not guaranteed to be monotonically
-// increasing". So a case that compares two takes up to TRIES measurements before it fails, never one.
+// increasing". So a case that compares two takes up to TRIES measurements before it fails, never one. Nor does it hold what
+// one GPU happens to do: on an Apple GPU a pass that runs no shader is given no time, and passes that need nothing of one
+// another overlap, so every timed pass here does some work, and a render pass timed after work reads what it wrote.
+//
+// Browsers release a set when they collect it, and an Apple GPU has 32 of timestamps at once, so a case makes few.
 
 import {
     core::println,
@@ -25,12 +29,19 @@ export { QueryRun };
 comptime uint32 SIDE = 16;
 comptime uint32 UNDEFINED_INDEX = 0xFFFFFFFF;   // webgpu.h's WGPU_QUERY_SET_INDEX_UNDEFINED, a program's 2^32 - 1
 comptime int32 TRIES = 20;                      // the measurements a comparison of two times may take
+comptime int32 RACES = 12;                      // and those `--raced-times` may take to see one read wrong
 
 // Two triangles covering the target, the first at a depth of 0.25 and the second at 0.5, behind it.
 fn string coverWgsl() { return "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n    return vec4f(at[i % 3u], select(0.25, 0.5, i >= 3u), 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
 
-// Work a GPU cannot hurry: each invocation's steps follow one another.
-fn string slowWgsl() { return "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {\n    var x = id.x + 1u;\n    for (var i = 0u; i < 600000u; i = i + 1u) { x = x * 1664525u + 1013904223u; }\n    out[id.x] = x;\n}\n"; }
+// Work a GPU cannot hurry: each invocation's `steps` follow one another.
+fn string workWgsl(uint32 steps) { return "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {\n    var x = id.x + 1u;\n    for (var i = 0u; i < ${steps}u; i = i + 1u) { x = x * 1664525u + 1013904223u; }\n    out[id.x] = x;\n}\n"; }
+comptime uint32 SLOW = 600000;
+comptime uint32 QUICK = 100;
+
+// A triangle covering the target, whose vertices read what the work wrote: a pass drawing it cannot begin before the work
+// has ended.
+fn string readsWorkWgsl() { return "@group(0) @binding(0) var<storage, read> made: array<u32>;\n@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n    var at = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n    return vec4f(at[i], f32(made[i] & 1u) * 0.5, 1.0);\n}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n"; }
 
 unsafe fn QuerySet madeSet(ref Bench on, QueryType kind, uint32 count, string label) {
     QuerySetDescriptor qd = QuerySetDescriptor.make(kind: kind, count: count);
@@ -60,10 +71,17 @@ type resource QueryRun {
     bool onTimed = false;
     int32 tries = 0;
     Optional<QuerySet> refused = Optional::None;          // the timestamps refused without their feature
-    Optional<ComputePipeline> slow = Optional::None;      // slowWgsl's work, on `timed`, and its group
+    bool raced;                                           // `--raced-times` (main.kama)
+    Optional<Buffer> worked = Optional::None;             // on `timed`: what the work writes and the draws read
+    Optional<ComputePipeline> slow = Optional::None;      // workWgsl's, of SLOW steps and of QUICK, each with its group
     Optional<BindGroup> slowGroup = Optional::None;
+    Optional<ComputePipeline> quick = Optional::None;
+    Optional<BindGroup> quickGroup = Optional::None;
+    Optional<RenderPipeline> reads = Optional::None;      // readsWorkWgsl's, and its group
+    Optional<BindGroup> readsGroup = Optional::None;
 
-    public ctor make(bool adapterOptional) {
+    public ctor make(bool adapterOptional, bool racedTimes) {
+        this.raced = racedTimes;
         this.plain = Bench.make(cases: "query", adapterOptional: adapterOptional, features: FeatureSet.empty());
         this.timed = Bench.make(cases: "timestamp", adapterOptional: adapterOptional,
                                 features: FeatureSet.empty().with(feature: Feature::TimestampQuery));
@@ -139,14 +157,16 @@ type resource QueryRun {
             if (this.timed.has(feature: Feature::TimestampQuery)) { this.timed.next(to: 20); }
             else { println(s: "skip the timestamp cases: the adapter offers no timestamp queries"); this.timed.next(to: DONE); }
         }
-        else if (s == 20) { this.timeCompute(next: 21); }
+        else if (s == 20) { if (this.raced) { this.timed.next(to: 80); } else { this.timeCompute(next: 21); } }
+        else if (s == 80) { this.timeCompute(next: 81); }
+        else if (s == 81) { this.awaitRaced(again: 80, next: 50); }
         else if (s == 21) { this.awaitCompute(again: 20, next: 22); }
         else if (s == 22) { this.timed.awaitNone(name: "and the timed compute passes are taken with no error", next: 30); }
         else if (s == 30) { this.timeRender(next: 31); }
         else if (s == 31) { this.awaitOrdered(name: "a render pass's two timestamps are written, the end not before the beginning, and neither before the work ahead of it", again: 30, next: 32); }
         else if (s == 32) { this.timed.awaitNone(name: "and the timed render pass is taken with no error", next: 40); }
         else if (s == 40) { this.oneEndedCompute(next: 41); }
-        else if (s == 41) { this.awaitTwoPasses(again: 40, next: 42); }
+        else if (s == 41) { this.awaitOneEnded(again: 40, next: 42); }
         else if (s == 42) { this.oneEndedRender(next: 43); }
         else if (s == 43) { this.awaitOrdered(name: "render passes timed at one end alone: the first's beginning and the second's end, in that order, after the work ahead of them", again: 42, next: 44); }
         else if (s == 44) { this.timed.awaitNone(name: "and the passes timed at one end are taken with no error", next: 50); }
@@ -371,36 +391,107 @@ type resource QueryRun {
         this.timed.read(source: results, size: size);
     }
 
-    // A pass of slow work, timed as `writes` says.
-    unsafe fn CommandEncoder slowPass(CommandEncoder encoder, PassTimestampWrites writes) {
-        if (this.slow.isNone()) {
-            ShaderModule m = this.timed.shader(wgsl: slowWgsl(), label: "slow");
-            ComputePipeline made = this.timed.gpu().createComputePipeline(descriptor: ComputePipelineDescriptor.make(
-                layout: Layout::Auto, compute: ComputeState.make(module: give m, entryPoint: "main")));
-            Buffer out = this.timed.emptyBuffer(size: 256, usage: BufferUsage::Storage, label: "slow work's");
-            BindGroupDescriptor gd = BindGroupDescriptor.make(layout: made.getBindGroupLayout(index: 0));
-            gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: give out)));
-            this.slowGroup = Optional::Some(value: this.timed.gpu().createBindGroup(descriptor: give gd));
-            this.slow = Optional::Some(value: give made);
-        }
+    // `worked`, made once.
+    unsafe fn Buffer workedBuffer() {
+        match (this.worked) { case Some(value: b): { return copy b; } case None: { } };
+        Buffer made = this.timed.emptyBuffer(size: 256, usage: BufferUsage::Storage, label: "the work's");
+        this.worked = Optional::Some(value: copy made);
+        return give made;
+    }
+
+    // workWgsl's pipeline of `steps` and its group, each made once.
+    unsafe fn void makeWork() {
+        if (this.slow.isSome()) { return; }
+        ComputePipeline slowly = this.workOf(steps: SLOW, label: "slow");
+        this.slowGroup = Optional::Some(value: this.groupOf(pipeline: slowly));
+        this.slow = Optional::Some(value: give slowly);
+        ComputePipeline quickly = this.workOf(steps: QUICK, label: "quick");
+        this.quickGroup = Optional::Some(value: this.groupOf(pipeline: quickly));
+        this.quick = Optional::Some(value: give quickly);
+    }
+    unsafe fn ComputePipeline workOf(uint32 steps, string label) {
+        ShaderModule m = this.timed.shader(wgsl: workWgsl(steps: steps), label: give label);
+        return this.timed.gpu().createComputePipeline(descriptor: ComputePipelineDescriptor.make(
+            layout: Layout::Auto, compute: ComputeState.make(module: give m, entryPoint: "main")));
+    }
+    unsafe fn BindGroup groupOf(ref ComputePipeline pipeline) {
+        BindGroupDescriptor gd = BindGroupDescriptor.make(layout: pipeline.getBindGroupLayout(index: 0));
+        gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: this.workedBuffer())));
+        return this.timed.gpu().createBindGroup(descriptor: give gd);
+    }
+
+    // A pass of work, slow or quick, timed as `writes` says.
+    unsafe fn CommandEncoder workPass(CommandEncoder encoder, bool slowly, PassTimestampWrites writes) {
+        this.makeWork();
         ComputePass pass = timedPass(encoder: give encoder, writes: give writes);
-        match (this.slow) { case Some(value: p): { pass.setPipeline(pipeline: p); } case None: { } };
-        match (this.slowGroup) { case Some(value: g): { pass.setBindGroup(index: 0, group: g); } case None: { } };
+        if (slowly) {
+            match (this.slow) { case Some(value: p): { pass.setPipeline(pipeline: p); } case None: { } };
+            match (this.slowGroup) { case Some(value: g): { pass.setBindGroup(index: 0, group: g); } case None: { } };
+        } else {
+            match (this.quick) { case Some(value: p): { pass.setPipeline(pipeline: p); } case None: { } };
+            match (this.quickGroup) { case Some(value: g): { pass.setBindGroup(index: 0, group: g); } case None: { } };
+        }
         pass.dispatchWorkgroups(workgroupCountX: 1, workgroupCountY: 1, workgroupCountZ: 1);
         return give pass.end();
     }
+    unsafe fn CommandEncoder slowPass(CommandEncoder encoder, PassTimestampWrites writes) {
+        return this.workPass(encoder: give encoder, slowly: true, writes: give writes);
+    }
 
-    // An empty compute pass and one of slow work, each timed at both ends.
+    // A pass of `descriptor` that draws the triangle whose vertices read the work.
+    unsafe fn CommandEncoder drawnPass(CommandEncoder encoder, RenderPassDescriptor descriptor) {
+        if (this.reads.isNone()) {
+            ShaderModule m = this.timed.shader(wgsl: readsWorkWgsl(), label: "reads the work");
+            RenderPipelineDescriptor p = RenderPipelineDescriptor.make(layout: Layout::Auto, vertex: VertexState.make(module: copy m, entryPoint: "vs"));
+            FragmentState f = FragmentState.make(module: copy m, entryPoint: "fs");
+            f.target(state: ColorTargetState.make(format: TextureFormat::RGBA8Unorm));
+            p.fragment(state: give f);
+            RenderPipeline made = this.timed.gpu().createRenderPipeline(descriptor: give p);
+            BindGroupDescriptor gd = BindGroupDescriptor.make(layout: made.getBindGroupLayout(index: 0));
+            gd.entry(binding: 0, resource: BindingResource::Buffer(binding: BufferBinding.whole(buffer: this.workedBuffer())));
+            this.readsGroup = Optional::Some(value: this.timed.gpu().createBindGroup(descriptor: give gd));
+            this.reads = Optional::Some(value: give made);
+        }
+        RenderPass pass = give encoder.beginRenderPass(descriptor: give descriptor);
+        match (this.reads) { case Some(value: p): { pass.setPipeline(pipeline: p); } case None: { } };
+        match (this.readsGroup) { case Some(value: g): { pass.setBindGroup(index: 0, group: g); } case None: { } };
+        pass.draw(vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0);
+        return give pass.end();
+    }
+
+    // A compute pass of quick work and one of slow, each timed at both ends.
     unsafe fn void timeCompute(int32 next) {
         QuerySet queries = this.times(count: 4);
-        ComputePass empty = timedPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
+        CommandEncoder between = this.workPass(encoder: this.timed.encoder(), slowly: false, writes: PassTimestampWrites.both(
             querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
-        CommandEncoder between = give empty.end();
         // its ends the other way round, so an index that went to the wrong end shows
         CommandEncoder after = this.slowPass(encoder: give between, writes: PassTimestampWrites.both(
             querySet: copy queries, beginningOfPassWriteIndex: 3, endOfPassWriteIndex: 2));
         this.resolved(encoder: give after, queries: queries, count: 4);
         this.timed.next(to: next);
+    }
+
+    // Under `--raced-times`, the same two passes measured until a time reads as never written, or before the one before it.
+    unsafe fn void awaitRaced(int32 again, int32 next) {
+        match (this.timed.readDone()) {
+            case None: { return; }
+            case Some(value: said): {
+                string why = copy said;
+                if (why.isEmpty()) {
+                    uint64 a = this.timed.word64(index: 0);
+                    uint64 b = this.timed.word64(index: 1);
+                    uint64 c = this.timed.word64(index: 3);
+                    uint64 d = this.timed.word64(index: 2);
+                    bool wrong = a == 0 || b == 0 || c == 0 || d == 0 || b < a || d < c;
+                    this.tries = this.tries + 1;
+                    if (!wrong && this.tries < RACES) { this.timed.next(to: again); return; }
+                    if (!wrong) { why = "${this.tries} measurements all read right: the browser waits for them now, and the flag goes"; }
+                }
+                this.tries = 0;
+                this.timed.verdict(name: "--raced-times: this browser resolves a pass's timestamps before the GPU has written them", why: give why);
+                this.timed.next(to: next);
+            }
+        };
     }
 
     unsafe fn void awaitCompute(int32 again, int32 next) {
@@ -415,19 +506,19 @@ type resource QueryRun {
                     uint64 d = this.timed.word64(index: 2);
                     if (a == 0 || b == 0 || c == 0 || d == 0) { why = "a timestamp is 0: ${a}, ${b}, ${c}, ${d}"; }
                     else if (b < a || d < c) { why = "a pass ends before it begins: ${a} to ${b}, ${c} to ${d}"; }
-                    else if (d - c <= b - a) { uint64 none = b - a; uint64 work = d - c; why = "the empty pass took ${none} ns, and the slow one ${work}"; }
-                    else { uint64 none = b - a; uint64 work = d - c; println(s: "info an empty compute pass took ${none} ns, and slow work ${work} ns"); }
+                    else if (d - c <= b - a) { uint64 little = b - a; uint64 work = d - c; why = "the quick pass took ${little} ns, and the slow one ${work}"; }
+                    else { uint64 little = b - a; uint64 work = d - c; println(s: "info a quick compute pass took ${little} ns, and a slow one ${work} ns"); }
                     if (!why.isEmpty() && this.tries < TRIES) { this.tries = this.tries + 1; this.timed.next(to: again); return; }
                 }
                 this.tries = 0;
-                this.timed.verdict(name: "a compute pass's two timestamps are written, the end not before the beginning, and slow work takes longer than none", why: give why);
+                this.timed.verdict(name: "a compute pass's two timestamps are written, the end not before the beginning, and slow work takes longer than quick", why: give why);
                 this.timed.next(to: next);
             }
         };
     }
 
     // The render passes follow slow work timed as queries 0 and 1, and their own times are 2 and 3: a time that was never
-    // written, natively the set's making, stands before the work.
+    // written, natively the set's making, stands before the work. They draw what the work wrote, so they follow it.
     unsafe fn CommandEncoder afterWork(const ref QuerySet queries) {
         return this.slowPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
             querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
@@ -438,25 +529,26 @@ type resource QueryRun {
         RenderPassDescriptor pd = colorPass(on: this.timed);
         pd.timestampWrites(writes: PassTimestampWrites.both(querySet: copy queries, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3));
         CommandEncoder enc = this.afterWork(queries: queries);
-        RenderPass pass = give enc.beginRenderPass(descriptor: give pd);
-        CommandEncoder after = give pass.end();
+        CommandEncoder after = this.drawnPass(encoder: give enc, descriptor: give pd);
         this.resolved(encoder: give after, queries: queries, count: 4);
         this.timed.next(to: next);
     }
 
-    // Three passes of slow work, the first timed at both ends, the second at its beginning alone and the third at its end
-    // alone: the last two times stand two passes apart, and one pass apart had either gone to the pass's other end.
+    // Three passes of slow work, the first timed at its beginning alone, the second at both ends and the third at its end
+    // alone: the first begins a pass's work before the second, and the third ends one after it, where a time that went to
+    // its pass's other end would stand beside the second's. Never how long two passes take against one: a GPU raises its
+    // clock as it works, so on an Apple one the first of three took as long as the other two.
     unsafe fn void oneEndedCompute(int32 next) {
         QuerySet queries = this.times(count: 4);
-        CommandEncoder first = this.slowPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.both(
+        CommandEncoder first = this.slowPass(encoder: this.timed.encoder(), writes: PassTimestampWrites.beginning(querySet: copy queries, beginningOfPassWriteIndex: 2));
+        CommandEncoder second = this.slowPass(encoder: give first, writes: PassTimestampWrites.both(
             querySet: copy queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1));
-        CommandEncoder second = this.slowPass(encoder: give first, writes: PassTimestampWrites.beginning(querySet: copy queries, beginningOfPassWriteIndex: 2));
         CommandEncoder third = this.slowPass(encoder: give second, writes: PassTimestampWrites.end(querySet: copy queries, endOfPassWriteIndex: 3));
         this.resolved(encoder: give third, queries: queries, count: 4);
         this.timed.next(to: next);
     }
 
-    unsafe fn void awaitTwoPasses(int32 again, int32 next) {
+    unsafe fn void awaitOneEnded(int32 again, int32 next) {
         match (this.timed.readDone()) {
             case None: { return; }
             case Some(value: said): {
@@ -467,16 +559,17 @@ type resource QueryRun {
                     uint64 c = this.timed.word64(index: 2);
                     uint64 d = this.timed.word64(index: 3);
                     if (a == 0 || b == 0 || c == 0 || d == 0) { why = "a timestamp is 0: ${a}, ${b}, ${c}, ${d}"; }
-                    else if (b < a || d < c) { why = "a time runs back: ${a} to ${b}, ${c} to ${d}"; }
+                    else if (b < a || a < c || d < b) { why = "a time runs back: ${c}, ${a}, ${b}, ${d}"; }
                     else {
                         uint64 one = b - a;
-                        uint64 two = d - c;
-                        if (two * 2 <= one * 3) { why = "one slow pass took ${one} ns, and from the second's beginning to the third's end is ${two}"; }
+                        uint64 ahead = a - c;
+                        uint64 past = d - b;
+                        if (ahead * 4 <= one || past * 4 <= one) { why = "the second pass took ${one} ns, the first began ${ahead} before it, and the third ended ${past} after it"; }
                     }
                     if (!why.isEmpty() && this.tries < TRIES) { this.tries = this.tries + 1; this.timed.next(to: again); return; }
                 }
                 this.tries = 0;
-                this.timed.verdict(name: "a compute pass timed at its beginning alone, and one at its end alone, stand the two passes apart", why: give why);
+                this.timed.verdict(name: "a compute pass timed at its beginning alone begins a pass before the next, and one timed at its end alone ends a pass after the last", why: give why);
                 this.timed.next(to: next);
             }
         };
@@ -488,12 +581,10 @@ type resource QueryRun {
         RenderPassDescriptor pd = colorPass(on: this.timed);
         pd.timestampWrites(writes: PassTimestampWrites.beginning(querySet: copy queries, beginningOfPassWriteIndex: 2));
         CommandEncoder enc = this.afterWork(queries: queries);
-        RenderPass first = give enc.beginRenderPass(descriptor: give pd);
-        CommandEncoder between = give first.end();
+        CommandEncoder between = this.drawnPass(encoder: give enc, descriptor: give pd);
         RenderPassDescriptor qd = colorPass(on: this.timed);
         qd.timestampWrites(writes: PassTimestampWrites.end(querySet: copy queries, endOfPassWriteIndex: 3));
-        RenderPass second = give between.beginRenderPass(descriptor: give qd);
-        CommandEncoder last = give second.end();
+        CommandEncoder last = this.drawnPass(encoder: give between, descriptor: give qd);
         RenderPass untimed = give last.beginRenderPass(descriptor: colorPass(on: this.timed));
         CommandEncoder after = give untimed.end();
         this.resolved(encoder: give after, queries: queries, count: 4);

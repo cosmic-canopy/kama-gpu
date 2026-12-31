@@ -708,7 +708,25 @@ int32_t gpuseam_adapter_features(WGPUAdapter adapter, int32_t *dst, int32_t capa
     WGPUSupportedFeatures f;
     memset(&f, 0, sizeof f);
     wgpuAdapterGetFeatures(adapter, &f);
-    return copy_features(&f, dst, capacity);
+    int32_t n = copy_features(&f, dst, capacity);
+#ifndef __EMSCRIPTEN__
+    // Timestamp queries on Metal are left out (AGENTS.gpu.md item 24): wgpu resolves them before the GPU has written them
+    // (its #11237), and a set of them past the 32 Metal holds at once loses the whole device.
+    WGPUAdapterInfo info;
+    memset(&info, 0, sizeof info);
+    if (wgpuAdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
+        int metal = info.backendType == WGPUBackendType_Metal;
+        wgpuAdapterInfoFreeMembers(info);
+        if (metal) {
+            int32_t kept = 0;
+            for (int32_t i = 0; i < n && i < capacity; i++) {
+                if (dst[i] != (int32_t)WGPUFeatureName_TimestampQuery) dst[kept++] = dst[i];
+            }
+            n = kept;
+        }
+    }
+#endif
+    return n;
 }
 
 int32_t gpuseam_device_features(WGPUDevice device, int32_t *dst, int32_t capacity) {

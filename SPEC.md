@@ -698,6 +698,10 @@ A set of queries is written by a pass, resolved into a buffer by its encoder, an
     takes it.
   - Timestamps need `Feature::TimestampQuery`. Without it a set of them is refused in the package's words, where a
     browser throws (decision 9), and the set handed back is invalid.
+  - **Natively a Mac's adapter does not offer it,** since wgpu resolves a timestamp on Metal before the GPU has written it
+    (its #11237; AGENTS.gpu.md item 24, GPU-22). In Firefox on a Mac, whose WebGPU is wgpu's too, it is offered and a
+    time can read 0 or an older one's. Chrome's are right there.
+  - A Mac's GPU holds 32 sets of timestamps at once, and wgpu loses the device at the next: make a few and keep them.
 - **Occlusion queries** count the samples drawn that pass every depth and stencil test. The pass's description names
   their set (`occlusionQuerySet(querySet:)`), and the pass opens and closes each: `beginOcclusionQuery(queryIndex:)`,
   the draws, `endOcclusionQuery()`. One is open at a time, and each is written once a pass. WebGPU promises 0 where no
@@ -710,7 +714,8 @@ A set of queries is written by a pass, resolved into a buffer by its encoder, an
   results into a buffer made with `QueryResolve`, a little-endian uint64 each, at an offset that is a multiple of 256.
 - **A timestamp counts nanoseconds on every leg:** natively the instance asks wgpu to convert the GPU's own ticks as
   they are resolved. Only a difference of two means anything, and WebGPU lets one be odd: a program drops a pass whose
-  end reads before its beginning. Chrome rounds each to 100 microseconds unless its WebGPU developer features are on.
+  end reads before its beginning, or either reads 0, as an Apple GPU gives a pass that runs no shader. Passes that need
+  nothing of one another may overlap. Chrome rounds each to 100 microseconds unless its WebGPU developer features are on.
 - **What nothing has written** reads 0, an occlusion query on every leg and a timestamp in a browser. Natively a
   timestamp not yet written reads as the time its set was made.
 - Every other misuse is a validation error at `finish()` on both legs: a query past its set or of the other kind, one

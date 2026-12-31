@@ -65,6 +65,7 @@ int32_t gpuseam_adapter_info_text(WGPUAdapter adapter, int32_t which, uint8_t *d
 void gpuseam_adapter_info_numbers(WGPUAdapter adapter, int32_t *backend, int32_t *kind, uint32_t *vendor_id,
                                   uint32_t *device_id);
 // The WGPUFeatureNames an adapter or a device has, at most `capacity` of them into `dst`: how many it has in all.
+// Natively an adapter on Metal answers without timestamp queries, which wgpu gets wrong there (gpuseam.c).
 int32_t gpuseam_adapter_features(WGPUAdapter adapter, int32_t *dst, int32_t capacity);
 int32_t gpuseam_device_features(WGPUDevice device, int32_t *dst, int32_t capacity);
 

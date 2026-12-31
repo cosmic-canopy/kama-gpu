@@ -3,7 +3,7 @@
 All notable changes to `@kama/gpu`. The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.2] — unreleased
+## [0.1.2] — 2026-12-31
 
 A program that builds on 0.1.1 needs no change: everything here is new, or the one fault fixed.
 
@@ -20,7 +20,9 @@ A program that builds on 0.1.1 needs no change: everything here is new, or the o
   time it begins and ends with `timestampWrites(writes: PassTimestampWrites.both(…))`, or one alone; and
   `encoder.resolveQuerySet(…)` writes them into a buffer made with the new `BufferUsage::QueryResolve`. A timestamp counts
   nanoseconds on every leg. Natively every query is written once as its set is made, since wgpu-native v29 hangs an
-  NVIDIA GPU on resolving one that never was.
+  NVIDIA GPU on resolving one that never was. **Natively a Mac's adapter does not offer `Feature::TimestampQuery`**
+  (2026-12-31, AGENTS.gpu.md item 24): wgpu reads a timestamp there before the GPU has written it (its #11237), so a
+  program finds the feature missing rather than its times wrong. Chrome on a Mac offers it, and its times are right.
 
 - **Fixed: natively a render pass given a depth or stencil view as its second colour attachment, or a later one, ended the
   program** (2026-12-30, kama 0.9.1126), where WebGPU reports a validation error. The package refuses such a view in its own

@@ -249,3 +249,16 @@ release on wgpu 30 or later is out:
   #659, opened that day, moves it to 31.0.1. The stencil reference the package sets before a bundle stays: 31 has the
   same fault;
 - the other facts that pin a wgpu-native gap are read again on it.
+
+<a id="metal-timestamps"></a>
+
+## GPU-22: timestamps natively on a Mac
+
+Off since 2026-12-31 ([AGENTS.gpu.md](AGENTS.gpu.md) item 24): `gpuseam_adapter_features` leaves `TimestampQuery` out on
+Metal. What to do once wgpu's fix is released (its #11593 on that day, open) and wgpu-native carries it:
+
+- take the filter out, and its case in `tests/src/main.kama` turns red: the timestamp cases then run natively on a Mac;
+- **decide the 33rd set.** Metal holds 32 counter sample buffers at once, and wgpu answers the next by losing the device.
+  A program that makes a set a frame meets it, so the package counts them and refuses the 33rd in its own words, unless
+  wgpu does by then;
+- Firefox's leg on a Mac drops `--raced-times` the day its case fails, which is Firefox taking the same fix.

@@ -167,14 +167,15 @@ surfaceRefused() {
 # (--unchecked-depth-slice); and it drops a render bundle's read-only flags and takes any sample count of one
 # (--unchecked-bundles). Its fallback adapter is WARP, Direct3D 12's, on Windows and Mesa's lavapipe, Vulkan's,
 # on Linux (kyoten's rendering.md § Decided, 2026-12-13, the Linux box), so on macOS alone it offers none
-# (--no-fallback-adapter), as natively there. The pinned Chrome for Testing runs every case; Edge and an installed
+# (--no-fallback-adapter), as natively there. On macOS it reads a pass's timestamps before they are written too, wgpu's
+# #11237 (--raced-times). The pinned Chrome for Testing runs every case; Edge and an installed
 # Chrome run on their own GPU and offer no fallback adapter.
 legDifferences() {
     case "$1" in
         firefox)
             printf '%s\n' --no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors \
                 --unchecked-depth-slice --unchecked-bundles
-            if [ "$onDarwin" = 1 ]; then echo --no-fallback-adapter; fi ;;
+            if [ "$onDarwin" = 1 ]; then printf '%s\n' --no-fallback-adapter --raced-times; fi ;;
         chrome-for-testing) ;;
         *) echo --no-fallback-adapter ;;
     esac
@@ -362,7 +363,7 @@ gateCase "on Windows, Firefox's leg runs the fallback cases, on WARP" "$firefoxS
     "$(onWin32=1; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
 gateCase "on Linux, Firefox's leg runs the fallback cases, on lavapipe" "$firefoxSays" \
     "$(onWin32=0; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
-gateCase "on macOS, Firefox's leg offers no fallback adapter" "$firefoxSays --no-fallback-adapter" \
+gateCase "on macOS, Firefox's leg offers no fallback adapter, and races a pass's timestamps" "$firefoxSays --no-fallback-adapter --raced-times" \
     "$(onWin32=0; onDarwin=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
 gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onWin32=0; onDarwin=0; legDifferences chrome-for-testing)"
 gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onWin32=1; onDarwin=0; legDifferences edge)"
