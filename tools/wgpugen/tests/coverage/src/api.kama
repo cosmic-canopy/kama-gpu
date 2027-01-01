@@ -1,11 +1,13 @@
-// A fixture for tools/wgpugen's coverage report: the safe API. It imports three of the native module's functions and
-// calls two of them.
+// A fixture for tools/wgpugen's coverage report: the safe API. It imports four of the native module's functions and
+// calls three of them.
 
-import { covfix::native::deviceCreateBuffer, covfix::native::bufferGetSize, covfix::native::requestAdapter };
+import { covfix::native::deviceCreateBuffer, covfix::native::bufferGetConstMappedRange, covfix::native::bufferGetSize,
+         covfix::native::requestAdapter };
 
-export { make };
+export { make, read };
 
 unsafe fn UnsafePtr make(UnsafePtr instance) {
     UnsafePtr adapter = requestAdapter(instance: instance);
     return deviceCreateBuffer(device: adapter, descriptor: null);
 }
+unsafe fn UnsafePtr<const void> read(UnsafePtr buffer) { return bufferGetConstMappedRange(buffer: buffer, offset: 0, size: 4); }
