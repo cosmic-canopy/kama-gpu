@@ -2767,9 +2767,9 @@ type resource ShaderModule implements Copyable<This>(bare: give) {
     // The module's compilation messages (WebGPU's `getCompilationInfo`), polled: on the web the browser's, asked once
     // as the module was made and answered a tick or so later; natively the error wgpu-native reported as the module was
     // made, at once, since wgpu-native ends the process on `GetCompilationInfo` (tests/facts). Each is placed in UTF-8
-    // bytes of the WGSL. Not a `const fn` since kama 0.9.1156 (KR-531): the request keeps a handle to the module's text,
-    // and a handle copied out of a `const` place cannot be kept, until kama's KR-532 gives one that stays read-only.
-    public unsafe fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
+    // bytes of the WGSL. The request keeps a read-only handle to the module's text, so a module that may only be read can
+    // be asked.
+    public unsafe const fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
 
     unsafe ~ShaderModule() { if (this.handle != null) { shaderModuleRelease(shaderModule: this.handle); } }
 }
@@ -2831,11 +2831,11 @@ type enum CompilationStatus { Pending, Ready(CompilationInfo info), Failed(GpuEr
 // A module's compilation messages on their way: every request of a module and its copies reads the one answer (above).
 // A poll after Ready answers Ready again, with the same messages.
 type resource CompilationRequest {
-    Shared<ShaderText> text;
+    Shared<const ShaderText> text;
 
     friend ShaderModule::compilationInfo[make];
 
-    unsafe ctor make(Shared<ShaderText> text) { this.text = give text; }
+    unsafe ctor make(Shared<const ShaderText> text) { this.text = give text; }
 
     public unsafe const fn CompilationStatus poll() {
         if (answeredAtCreation()) {
