@@ -34,7 +34,6 @@ The next row below that it pulls moves up here when it does.
 
 | id | item | why |
 |---|---|---|
-| GPU-23 | *Claimed: Windows box, 2027-01-01, every `@kama` package at once.* **kama's `const` rules**: the pin past kama's KR-532, its retired names respelled, kyoten's KYR-107 | [kyoten's row](https://github.com/cosmic-canopy/kyoten/blob/main/docs/ROADMAP.md) |
 | GPU-5 | **Compute**: compute pipelines and passes, storage buffers and storage textures | [detail](ROADMAP_DETAIL.md#compute) |
 
 ## LATER: the rest of webgpu.h before 1.0
