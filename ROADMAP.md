@@ -11,7 +11,7 @@ in the git log.
 > **`GPU-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: GPU-23**
+**Next id: GPU-24**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -34,6 +34,7 @@ The next row below that it pulls moves up here when it does.
 
 | id | item | why |
 |---|---|---|
+| GPU-23 | *Claimed: Windows box, 2027-01-01, every `@kama` package at once.* **kama's `const` rules**: the pin past kama's KR-532, its retired names respelled, kyoten's KYR-107 | [kyoten's row](https://github.com/cosmic-canopy/kyoten/blob/main/docs/ROADMAP.md) |
 | GPU-5 | **Compute**: compute pipelines and passes, storage buffers and storage textures | [detail](ROADMAP_DETAIL.md#compute) |
 
 ## LATER: the rest of webgpu.h before 1.0
