@@ -65,14 +65,14 @@ extern fn UnsafePtr gpuseam_map_async(UnsafePtr buffer, UnsafePtr state, uint64 
 extern fn void gpuseam_state_keep(UnsafePtr state, UnsafePtr device, UnsafePtr queue);
 extern fn int32 gpuseam_read_only_held(UnsafePtr state);
 extern fn void gpuseam_queue_submit(UnsafePtr queue, UnsafePtr state, UnsafePtr commands);
-extern fn void gpuseam_refuse(UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length);
-extern fn void gpuseam_refuse_in_pass(UnsafePtr pass, UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length);
+extern fn void gpuseam_refuse(UnsafePtr device, UnsafePtr<const uint8> message, int32 length);
+extern fn void gpuseam_refuse_in_pass(UnsafePtr pass, UnsafePtr device, UnsafePtr<const uint8> message, int32 length);
 extern fn void gpuseam_quiet_begin(UnsafePtr device);
 extern fn void gpuseam_quiet_end(UnsafePtr device);
 extern fn int32 gpuseam_map_poll(UnsafePtr map);
 extern fn int32 gpuseam_map_message(UnsafePtr map, UnsafePtr<uint8> dst, int32 capacity);
 extern fn void gpuseam_map_drop(UnsafePtr map);
-extern fn UnsafeConstPtr<uint8> gpuseam_map_bytes(UnsafePtr map);
+extern fn UnsafePtr<const uint8> gpuseam_map_bytes(UnsafePtr map);
 extern fn UnsafePtr gpuseam_state_unwatched();
 extern fn void gpuseam_state_hold(UnsafePtr state);
 extern fn void gpuseam_state_release(UnsafePtr state);
@@ -82,11 +82,11 @@ extern fn int32 gpuseam_errors_count(UnsafePtr errors);
 extern fn int64 gpuseam_errors_dropped(UnsafePtr errors);
 extern fn int32 gpuseam_errors_kind(UnsafePtr errors, int32 at);
 extern fn int32 gpuseam_errors_length(UnsafePtr errors, int32 at);
-extern fn UnsafeConstPtr<uint8> gpuseam_errors_message(UnsafePtr errors, int32 at);
+extern fn UnsafePtr<const uint8> gpuseam_errors_message(UnsafePtr errors, int32 at);
 extern fn void gpuseam_errors_free(UnsafePtr errors);
 extern fn int32 gpuseam_state_lost(UnsafePtr state);
 extern fn int32 gpuseam_state_lost_length(UnsafePtr state);
-extern fn UnsafeConstPtr<uint8> gpuseam_state_lost_message(UnsafePtr state);
+extern fn UnsafePtr<const uint8> gpuseam_state_lost_message(UnsafePtr state);
 extern fn UnsafePtr gpuseam_scope_push(UnsafePtr state, UnsafePtr device, int32 filter);
 extern fn int32 gpuseam_scope_pop(UnsafePtr pushed);
 extern fn void gpuseam_scope_abandon(UnsafePtr pushed);
@@ -94,7 +94,7 @@ extern fn int32 gpuseam_scope_poll(UnsafePtr pushed);
 extern fn int32 gpuseam_scope_caught(UnsafePtr pushed);
 extern fn int32 gpuseam_scope_kind(UnsafePtr pushed);
 extern fn int32 gpuseam_scope_length(UnsafePtr pushed);
-extern fn UnsafeConstPtr<uint8> gpuseam_scope_message(UnsafePtr pushed);
+extern fn UnsafePtr<const uint8> gpuseam_scope_message(UnsafePtr pushed);
 extern fn void gpuseam_scope_drop_popped(UnsafePtr pushed);
 extern fn void gpuseam_device_poll(UnsafePtr device, int32 wait);
 extern fn UnsafePtr gpuseam_encoder_finish(UnsafePtr encoder, UnsafePtr state, UnsafePtr<int32> failed);
@@ -143,10 +143,10 @@ unsafe fn UnsafePtr mapAsync(UnsafePtr buffer, UnsafePtr state, uint64 mode, usi
 unsafe fn void stateKeep(UnsafePtr state, UnsafePtr device, UnsafePtr queue) { gpuseam_state_keep(state: state, device: device, queue: queue); }
 unsafe fn int32 readOnlyHeld(UnsafePtr state) { return gpuseam_read_only_held(state: state); }
 unsafe fn void queueSubmitChecked(UnsafePtr queue, UnsafePtr state, UnsafePtr commands) { gpuseam_queue_submit(queue: queue, state: state, commands: commands); }
-unsafe fn void refuseOn(UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length) {
+unsafe fn void refuseOn(UnsafePtr device, UnsafePtr<const uint8> message, int32 length) {
     gpuseam_refuse(device: device, message: message, length: length);
 }
-unsafe fn void refuseInPass(UnsafePtr pass, UnsafePtr device, UnsafeConstPtr<uint8> message, int32 length) {
+unsafe fn void refuseInPass(UnsafePtr pass, UnsafePtr device, UnsafePtr<const uint8> message, int32 length) {
     gpuseam_refuse_in_pass(pass: pass, device: device, message: message, length: length);
 }
 unsafe fn void quietBegin(UnsafePtr device) { gpuseam_quiet_begin(device: device); }
@@ -156,7 +156,7 @@ unsafe fn int32 mapMessage(UnsafePtr map, UnsafePtr<uint8> dst, int32 capacity) 
     return gpuseam_map_message(map: map, dst: dst, capacity: capacity);
 }
 unsafe fn void mapDrop(UnsafePtr map) { gpuseam_map_drop(map: map); }
-unsafe fn UnsafeConstPtr<uint8> mapBytes(UnsafePtr map) { return gpuseam_map_bytes(map: map); }
+unsafe fn UnsafePtr<const uint8> mapBytes(UnsafePtr map) { return gpuseam_map_bytes(map: map); }
 unsafe fn UnsafePtr stateUnwatched() { return gpuseam_state_unwatched(); }
 unsafe fn void stateHold(UnsafePtr state) { gpuseam_state_hold(state: state); }
 unsafe fn void stateRelease(UnsafePtr state) { gpuseam_state_release(state: state); }
@@ -166,11 +166,11 @@ unsafe fn int32 errorsCount(UnsafePtr errors) { return gpuseam_errors_count(erro
 unsafe fn int64 errorsDropped(UnsafePtr errors) { return gpuseam_errors_dropped(errors: errors); }
 unsafe fn int32 errorsKind(UnsafePtr errors, int32 at) { return gpuseam_errors_kind(errors: errors, at: at); }
 unsafe fn int32 errorsLength(UnsafePtr errors, int32 at) { return gpuseam_errors_length(errors: errors, at: at); }
-unsafe fn UnsafeConstPtr<uint8> errorsMessage(UnsafePtr errors, int32 at) { return gpuseam_errors_message(errors: errors, at: at); }
+unsafe fn UnsafePtr<const uint8> errorsMessage(UnsafePtr errors, int32 at) { return gpuseam_errors_message(errors: errors, at: at); }
 unsafe fn void errorsFree(UnsafePtr errors) { gpuseam_errors_free(errors: errors); }
 unsafe fn int32 stateLost(UnsafePtr state) { return gpuseam_state_lost(state: state); }
 unsafe fn int32 stateLostLength(UnsafePtr state) { return gpuseam_state_lost_length(state: state); }
-unsafe fn UnsafeConstPtr<uint8> stateLostMessage(UnsafePtr state) { return gpuseam_state_lost_message(state: state); }
+unsafe fn UnsafePtr<const uint8> stateLostMessage(UnsafePtr state) { return gpuseam_state_lost_message(state: state); }
 unsafe fn UnsafePtr scopePush(UnsafePtr state, UnsafePtr device, int32 filter) {
     return gpuseam_scope_push(state: state, device: device, filter: filter);
 }
@@ -180,7 +180,7 @@ unsafe fn int32 scopePopPoll(UnsafePtr pushed) { return gpuseam_scope_poll(pushe
 unsafe fn int32 scopeCaught(UnsafePtr pushed) { return gpuseam_scope_caught(pushed: pushed); }
 unsafe fn int32 scopeKind(UnsafePtr pushed) { return gpuseam_scope_kind(pushed: pushed); }
 unsafe fn int32 scopeLength(UnsafePtr pushed) { return gpuseam_scope_length(pushed: pushed); }
-unsafe fn UnsafeConstPtr<uint8> scopeMessage(UnsafePtr pushed) { return gpuseam_scope_message(pushed: pushed); }
+unsafe fn UnsafePtr<const uint8> scopeMessage(UnsafePtr pushed) { return gpuseam_scope_message(pushed: pushed); }
 unsafe fn void scopeDropPopped(UnsafePtr pushed) { gpuseam_scope_drop_popped(pushed: pushed); }
 extern fn UnsafePtr gpuseam_create_query_set(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor);
 unsafe fn UnsafePtr createQuerySetOf(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor) {
@@ -196,14 +196,14 @@ unsafe fn UnsafePtr beginRenderPassOf(UnsafePtr encoder, UnsafePtr descriptor) {
 }
 extern fn UnsafePtr gpuseam_bundle_begin(UnsafePtr device, UnsafePtr state, UnsafePtr d, int32 has_depth, int32 has_stencil, int32 refused);
 extern fn void gpuseam_bundle_set_pipeline(UnsafePtr b, UnsafePtr pipeline);
-extern fn void gpuseam_bundle_set_bind_group(UnsafePtr b, uint32 index, UnsafePtr group, usize count, UnsafeConstPtr<uint32> offsets);
+extern fn void gpuseam_bundle_set_bind_group(UnsafePtr b, uint32 index, UnsafePtr group, usize count, UnsafePtr<const uint32> offsets);
 extern fn void gpuseam_bundle_set_vertex_buffer(UnsafePtr b, uint32 slot, UnsafePtr buffer, uint64 offset, uint64 size);
 extern fn void gpuseam_bundle_set_index_buffer(UnsafePtr b, UnsafePtr buffer, int32 format, uint64 offset, uint64 size);
 extern fn void gpuseam_bundle_draw(UnsafePtr b, uint32 vertices, uint32 instances, uint32 first_vertex, uint32 first_instance);
 extern fn void gpuseam_bundle_draw_indexed(UnsafePtr b, uint32 indices, uint32 instances, uint32 first_index, int32 base_vertex, uint32 first_instance);
 extern fn void gpuseam_bundle_draw_indirect(UnsafePtr b, UnsafePtr buffer, uint64 offset);
 extern fn void gpuseam_bundle_draw_indexed_indirect(UnsafePtr b, UnsafePtr buffer, uint64 offset);
-extern fn void gpuseam_bundle_refuse(UnsafePtr b, UnsafeConstPtr<uint8> message, int32 length);
+extern fn void gpuseam_bundle_refuse(UnsafePtr b, UnsafePtr<const uint8> message, int32 length);
 extern fn UnsafePtr gpuseam_bundle_finish(UnsafePtr b);
 extern fn void gpuseam_bundle_drop(UnsafePtr b);
 unsafe fn UnsafePtr bundleBegin(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor, bool hasDepth, bool hasStencil, bool refused) {
@@ -211,7 +211,7 @@ unsafe fn UnsafePtr bundleBegin(UnsafePtr device, UnsafePtr state, UnsafePtr des
                                 has_stencil: hasStencil ? 1 : 0, refused: refused ? 1 : 0);
 }
 unsafe fn void bundleSetPipeline(UnsafePtr bundle, UnsafePtr pipeline) { gpuseam_bundle_set_pipeline(b: bundle, pipeline: pipeline); }
-unsafe fn void bundleSetBindGroup(UnsafePtr bundle, uint32 index, UnsafePtr group, usize count, UnsafeConstPtr<uint32> offsets) {
+unsafe fn void bundleSetBindGroup(UnsafePtr bundle, uint32 index, UnsafePtr group, usize count, UnsafePtr<const uint32> offsets) {
     gpuseam_bundle_set_bind_group(b: bundle, index: index, group: group, count: count, offsets: offsets);
 }
 unsafe fn void bundleSetVertexBuffer(UnsafePtr bundle, uint32 slot, UnsafePtr buffer, uint64 offset, uint64 size) {
@@ -234,7 +234,7 @@ unsafe fn void bundleDrawIndirect(UnsafePtr bundle, UnsafePtr buffer, uint64 off
 unsafe fn void bundleDrawIndexedIndirect(UnsafePtr bundle, UnsafePtr buffer, uint64 offset) {
     gpuseam_bundle_draw_indexed_indirect(b: bundle, buffer: buffer, offset: offset);
 }
-unsafe fn void bundleRefuse(UnsafePtr bundle, UnsafeConstPtr<uint8> message, int32 length) {
+unsafe fn void bundleRefuse(UnsafePtr bundle, UnsafePtr<const uint8> message, int32 length) {
     gpuseam_bundle_refuse(b: bundle, message: message, length: length);
 }
 unsafe fn UnsafePtr bundleFinish(UnsafePtr bundle) { return gpuseam_bundle_finish(b: bundle); }
@@ -268,8 +268,8 @@ unsafe fn int32 configureSurface(UnsafePtr surface, UnsafePtr config, UnsafePtr<
 }
 unsafe fn int32 surfaceFormatTaken(int32 format) { return gpuseam_surface_format_taken(format: format); }
 
-extern fn UnsafePtr gpuseam_create_shader_module(UnsafePtr device, UnsafeConstPtr<uint8> code, int32 code_length,
-                                                 UnsafeConstPtr<uint8> label, int32 label_length,
+extern fn UnsafePtr gpuseam_create_shader_module(UnsafePtr device, UnsafePtr<const uint8> code, int32 code_length,
+                                                 UnsafePtr<const uint8> label, int32 label_length,
                                                  UnsafePtr<UnsafePtr<uint8>> observed, UnsafePtr<int32> observed_length);
 extern fn void gpuseam_free_bytes(UnsafePtr<uint8> bytes);
 extern fn UnsafePtr gpuseam_compilation_request(UnsafePtr module);
@@ -278,12 +278,12 @@ extern fn int32 gpuseam_compilation_count(UnsafePtr c);
 extern fn void gpuseam_compilation_place(UnsafePtr c, int32 at, UnsafePtr<int32> type, UnsafePtr<uint64> line,
                                          UnsafePtr<uint64> line_pos, UnsafePtr<uint64> offset, UnsafePtr<uint64> length);
 extern fn int32 gpuseam_compilation_text_length(UnsafePtr c, int32 at);
-extern fn UnsafeConstPtr<uint8> gpuseam_compilation_text(UnsafePtr c, int32 at);
+extern fn UnsafePtr<const uint8> gpuseam_compilation_text(UnsafePtr c, int32 at);
 extern fn int32 gpuseam_compilation_message(UnsafePtr c, UnsafePtr<uint8> dst, int32 capacity);
 extern fn void gpuseam_compilation_drop(UnsafePtr c);
 
-unsafe fn UnsafePtr createShaderModuleOf(UnsafePtr device, UnsafeConstPtr<uint8> code, int32 codeLength,
-                                         UnsafeConstPtr<uint8> label, int32 labelLength,
+unsafe fn UnsafePtr createShaderModuleOf(UnsafePtr device, UnsafePtr<const uint8> code, int32 codeLength,
+                                         UnsafePtr<const uint8> label, int32 labelLength,
                                          UnsafePtr<UnsafePtr<uint8>> observed, UnsafePtr<int32> observedLength) {
     return gpuseam_create_shader_module(device: device, code: code, code_length: codeLength, label: label,
                                         label_length: labelLength, observed: observed, observed_length: observedLength);
@@ -297,7 +297,7 @@ unsafe fn void compilationPlace(UnsafePtr c, int32 at, UnsafePtr<int32> type, Un
     gpuseam_compilation_place(c: c, at: at, type: type, line: line, line_pos: linePos, offset: offset, length: length);
 }
 unsafe fn int32 compilationTextLength(UnsafePtr c, int32 at) { return gpuseam_compilation_text_length(c: c, at: at); }
-unsafe fn UnsafeConstPtr<uint8> compilationText(UnsafePtr c, int32 at) { return gpuseam_compilation_text(c: c, at: at); }
+unsafe fn UnsafePtr<const uint8> compilationText(UnsafePtr c, int32 at) { return gpuseam_compilation_text(c: c, at: at); }
 unsafe fn int32 compilationMessage(UnsafePtr c, UnsafePtr<uint8> dst, int32 capacity) {
     return gpuseam_compilation_message(c: c, dst: dst, capacity: capacity);
 }
@@ -305,16 +305,16 @@ unsafe fn void compilationDrop(UnsafePtr c) { gpuseam_compilation_drop(c: c); }
 
 // ---- render pipelines made asynchronously (GPU-4 part 3, step 4) ----------------------------------------------------
 
-extern fn UnsafePtr gpuseam_pipeline_start(UnsafePtr device, UnsafePtr state, UnsafePtr d, UnsafeConstPtr<uint8> refusal,
+extern fn UnsafePtr gpuseam_pipeline_start(UnsafePtr device, UnsafePtr state, UnsafePtr d, UnsafePtr<const uint8> refusal,
                                            int32 refusal_length, UnsafePtr<UnsafePtr> job);
 extern fn int32 gpuseam_pipeline_poll(UnsafePtr p);
 extern fn UnsafePtr gpuseam_pipeline_handle(UnsafePtr p);
-extern fn UnsafePtr gpuseam_compute_pipeline_start(UnsafePtr device, UnsafePtr state, UnsafePtr d, UnsafeConstPtr<uint8> refusal,
+extern fn UnsafePtr gpuseam_compute_pipeline_start(UnsafePtr device, UnsafePtr state, UnsafePtr d, UnsafePtr<const uint8> refusal,
                                                    int32 refusal_length, UnsafePtr<UnsafePtr> job);
 extern fn UnsafePtr gpuseam_compute_pipeline_handle(UnsafePtr p);
 extern fn int32 gpuseam_pipeline_error_kind(UnsafePtr p);
 extern fn int32 gpuseam_pipeline_error_length(UnsafePtr p);
-extern fn UnsafeConstPtr<uint8> gpuseam_pipeline_error_message(UnsafePtr p);
+extern fn UnsafePtr<const uint8> gpuseam_pipeline_error_message(UnsafePtr p);
 extern fn void gpuseam_pipeline_drop(UnsafePtr p);
 extern fn void gpuseam_pipeline_job_run(UnsafePtr job);
 extern fn void gpuseam_pipeline_job_cancel(UnsafePtr job);
@@ -325,13 +325,13 @@ extern fn void gpuseam_compile_worker_started();
 extern fn void gpuseam_compile_worker_ended();
 extern fn int32 gpuseam_compile_paused();
 
-unsafe fn UnsafePtr pipelineStart(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor, UnsafeConstPtr<uint8> refusal,
+unsafe fn UnsafePtr pipelineStart(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor, UnsafePtr<const uint8> refusal,
                                   int32 refusalLength, UnsafePtr<UnsafePtr> job) {
     return gpuseam_pipeline_start(device: device, state: state, d: descriptor, refusal: refusal,
                                   refusal_length: refusalLength, job: job);
 }
 unsafe fn UnsafePtr computePipelineStart(UnsafePtr device, UnsafePtr state, UnsafePtr descriptor,
-                                         UnsafeConstPtr<uint8> refusal, int32 refusalLength, UnsafePtr<UnsafePtr> job) {
+                                         UnsafePtr<const uint8> refusal, int32 refusalLength, UnsafePtr<UnsafePtr> job) {
     return gpuseam_compute_pipeline_start(device: device, state: state, d: descriptor, refusal: refusal,
                                           refusal_length: refusalLength, job: job);
 }
@@ -340,7 +340,7 @@ unsafe fn int32 pipelinePoll(UnsafePtr slot) { return gpuseam_pipeline_poll(p: s
 unsafe fn UnsafePtr pipelineHandle(UnsafePtr slot) { return gpuseam_pipeline_handle(p: slot); }
 unsafe fn int32 pipelineErrorKind(UnsafePtr slot) { return gpuseam_pipeline_error_kind(p: slot); }
 unsafe fn int32 pipelineErrorLength(UnsafePtr slot) { return gpuseam_pipeline_error_length(p: slot); }
-unsafe fn UnsafeConstPtr<uint8> pipelineErrorMessage(UnsafePtr slot) { return gpuseam_pipeline_error_message(p: slot); }
+unsafe fn UnsafePtr<const uint8> pipelineErrorMessage(UnsafePtr slot) { return gpuseam_pipeline_error_message(p: slot); }
 unsafe fn void pipelineDrop(UnsafePtr slot) { gpuseam_pipeline_drop(p: slot); }
 unsafe fn void pipelineJobRun(UnsafePtr job) { gpuseam_pipeline_job_run(job: job); }
 unsafe fn void pipelineJobCancel(UnsafePtr job) { gpuseam_pipeline_job_cancel(job: job); }

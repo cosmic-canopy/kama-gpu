@@ -64,14 +64,14 @@ import {
 };
 
 // The runtime string constructor; must match std::io::streams' declaration exactly (one C symbol).
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 // ---- small helpers ----------------------------------------------------------------------------
 
 unsafe fn string bytesToString(const ref DynamicArray<uint8> b) {
     isize n = b.length();
     if (n == 0) { return ""; }
-    UnsafeConstPtr<uint8> p = b.dataPtr();
+    UnsafePtr<const uint8> p = b.dataPtr();
     return kama_string_from_raw(src: p, start: 0, len: n);
 }
 
@@ -591,7 +591,7 @@ type resource Names {
     }
 
     // The kama spelling of C type `ctypeRaw`, or "" for one this generator will not guess at (the declaration is then
-    // skipped and reported, never emitted quietly wrong). `constPtrOk`: a `const` pointer may be `UnsafeConstPtr`
+    // skipped and reported, never emitted quietly wrong). `constPtrOk`: a `const` pointer may be `UnsafePtr<const void>`
     // (returns only: a `void*` passed where C wants `const void*` is a legal conversion, so parameters stay `UnsafePtr`).
     public unsafe const fn string kamaType(bool constPtrOk, const ref string ctypeRaw) {
         string a = ctypeRaw.replace(old: "WGPU_NULLABLE", with: " ");
@@ -605,10 +605,10 @@ type resource Names {
         if (t.contains(substring: "*")) {
             // A C string is typed (`WGPUStringView.data` takes `string.cstr()`); every other pointer is opaque.
             if (t.startsWith(prefix: "char")) {
-                if (wasConst) { return "UnsafeConstPtr<cchar>"; }
+                if (wasConst) { return "UnsafePtr<const cchar>"; }
                 return "UnsafePtr<cchar>";
             }
-            if (wasConst && constPtrOk) { return "UnsafeConstPtr"; }
+            if (wasConst && constPtrOk) { return "UnsafePtr<const void>"; }
             return "UnsafePtr";
         }
         if (t == "void") { return "void"; }

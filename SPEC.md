@@ -565,7 +565,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   - `setVertexBuffer(slot:, binding:)` and `setIndexBuffer(binding:, format:)`, over a `BufferBinding` (`whole`,
     `range`, `rest`). There is no unbind: a draw needs every slot its pipeline reads, and ignores the rest;
   - `setBindGroup(index:, group:)`, and `setBindGroupWithOffsets(index:, group:, offsets:)` for its dynamic buffers'
-    offsets, a `ConstView<uint32>` in binding order;
+    offsets, a `View<const uint32>` in binding order;
   - `setBlendConstant(color:)`, `setViewport(x:, y:, width:, height:, minDepth:, maxDepth:)`,
     `setScissorRect(x:, y:, width:, height:)` and `setStencilReference(reference:)`;
   - `draw(vertexCount:, instanceCount:, firstVertex:, firstInstance:)` and `drawIndexed(indexCount:, instanceCount:,
@@ -608,7 +608,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
 - **The compute pass's commands,** each WebGPU's, its errors reported at `encoder.finish()`:
   - `setPipeline(pipeline:)`;
   - `setBindGroup(index:, group:)`, and `setBindGroupWithOffsets(index:, group:, offsets:)` for its dynamic buffers'
-    offsets, a `ConstView<uint32>` in binding order;
+    offsets, a `View<const uint32>` in binding order;
   - `dispatchWorkgroups(workgroupCountX:, workgroupCountY:, workgroupCountZ:)`. A dispatch of 0 workgroups runs none and
     is taken; a count past the device's maxComputeWorkgroupsPerDimension is a validation error;
   - `dispatchWorkgroupsIndirect(indirectBuffer:, indirectOffset:)`: the three counts read from a buffer, refused as an
@@ -622,7 +622,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
   an error is not submitted, since wgpu-native ends the process on that submit: its error is in the channel or a scope
   already, and a browser refuses the same submit after reporting it. Nor is one submitted to a device that can no
   longer take work, which a browser drops.
-- **`queue.writeBuffer(buffer:, offset:, data:)`,** `data` a `ConstView<uint8>`, which kama's byte views give only over a
+- **`queue.writeBuffer(buffer:, offset:, data:)`,** `data` a `View<const uint8>`, which kama's byte views give only over a
   type proved free of padding and pointers (`value.bytes()`, `list.view()`).
   - The write lands before any later submit's work, and any later map sees it, on both legs. Natively the device's
     queue is flushed by an empty submit as a map starts, since wgpu-native keeps writes until the next submit.
@@ -632,7 +632,7 @@ Dawn's is. Firefox reports places in UTF-16 units as Dawn does, the first error 
     written. An offset past 2^53 - 1 is clamped.
   - On an adopted queue, which has no device to report through, such a refusal is dropped.
 - **`queue.writeTexture(destination:, data:, layout:, size:)`,** WebGPU's `writeTexture` (AGENTS.gpu.md item 14): the
-  texels of a region `size` wide written from `data`, a `ConstView<uint8>`, before any later submit's work.
+  texels of a region `size` wide written from `data`, a `View<const uint8>`, before any later submit's work.
   - **`TexelCopyTextureInfo.make(texture:)`,** WebGPU's `GPUTexelCopyTextureInfo`: the texture's first mip level, from
     its first texel, every aspect. Its parts: `mipLevel(level:)`, `origin(x:, y:, z:)` (`z` a 3D texture's depth or an
     array layer) and `aspect(kind:)`.

@@ -20,7 +20,7 @@ import {
     core::println,
     core::env::args, core::env::Args,
     std::app::App, std::app::Lifecycle, std::app::run, std::app::Pace, std::app::quit,
-    std::collections::ConstView,
+    std::collections::View,
     std::fmt::ParseError, std::fmt::Parseable,
     std::math::radians,
     std::memory::Owned,
@@ -88,7 +88,7 @@ type value Spin {
 }
 
 // A buffer for `usage`, labelled `name`, holding `data`. `CopyDst` is what `writeBuffer` needs.
-unsafe fn Buffer holding(ref Device device, ref Queue queue, BufferUsage usage, ConstView<uint8> data, string name) {
+unsafe fn Buffer holding(ref Device device, ref Queue queue, BufferUsage usage, View<const uint8> data, string name) {
     BufferDescriptor described = BufferDescriptor.make(size: cast<uint64>(data.length()), usage: usage | BufferUsage::CopyDst);
     described.label(text: give name);
     Buffer made = device.createBuffer(descriptor: give described);
