@@ -218,9 +218,9 @@ shaders), and this row follows its answer.
 <a id="platforms"></a>
 ## GPU-11: a surface on every platform
 
-`Surface.make` takes a window's `NativeWindow`, and only Windows has been run. Each platform needs `@kama/window`'s
-native handles first:
-- X11 and Wayland, on Linux and the Steam Deck;
+`Surface.make` takes a window's `NativeWindow`, and Windows and Linux's X11 have been run ([AGENTS.gpu.md](AGENTS.gpu.md)
+item 25). Each platform needs `@kama/window`'s native handles first:
+- Wayland, on Linux, once GLFW's Wayland backend is built (its WIN-12), and X11 on the Steam Deck, which is still to be run;
 - Cocoa on macOS, where WebGPU wants a `CAMetalLayer`;
 - Android's `ANativeWindow` for Meta Quest, held from `std::app`'s `SurfaceReady` to `SurfaceLost`, when the surface
   is dropped whatever is counted.

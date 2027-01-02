@@ -2147,6 +2147,31 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **Firefox's leg on a Mac passes `--raced-times`,** and is held to a time read wrong within 12 measurements, so the day
       Firefox waits the case fails and the flag goes.
 
+25. **Built on 2027-01-01: a surface on an X11 window (GPU-11, its Linux half)** (kama 0.9.1523, kyoten's Linux box), on
+    the handle `@kama/window` answers since its `d8f892f`.
+    - **The seam takes kind 2** and makes wgpu-native's Xlib source of it, the display and the window's number, as
+      friendly-fire-department does on Linux and the Steam Deck. What held that there is no surface off Win32 holds it on
+      macOS alone.
+    - **Measured first, by a C probe on wgpu-native v29.0.1.1** under Xvfb and under GNOME Shell 46 on a virtual display,
+      on an RTX 4090 and on lavapipe, 0.5 to 1 s a state:
+      - resized and not configured again, every acquire answers `Outdated`, at once, two million a second, so a program
+        that neither configures nor waits spins. Configured at the size it has, it draws;
+      - configured at a size it no longer has, smaller or larger, nothing aborts: the 4090 draws on, and lavapipe says the
+        frame is suboptimal and then `Outdated`;
+      - minimised, covered by another window or unmapped, it draws at the rate it did when shown. wgpu answers `Occluded`
+        on Metal alone (its v29.0.1 source), and GNOME keeps a minimised window mapped and at its size, so the window's
+        owner alone can say it is minimised (`WM_STATE`, `_NET_WM_STATE_HIDDEN`).
+      - **Not measured: a screen's own refresh.** A virtual display has none, so Fifo never waited, and what it does for a
+        minimised window on a real one is not known.
+    - **So frames for a minimised window are still drawn on X11,** as wgpu leaves it. Godot and SDL read it in the window's
+      layer, where this belongs, if it is decided: Godot's `window_can_draw` is false once `_NET_WM_STATE_HIDDEN` is set,
+      and SDL sends `WINDOW_MINIMIZED` and `WINDOW_OCCLUDED`.
+    - **The cases ask the X server on a connection of their own,** as another program would (`tests/csrc/gputests_x11.c`), so
+      the window's program hears at a later pump than the change, and a case pumps until it does.
+    - **The surface goes before the window's record.** The last window's record closes the display, and a surface released
+      after it ended the program on the 4090 ("buffer overflow detected"). The order was right; a case holds it now.
+    - **Mutations: 8 of 8 caught.**
+
 ## Rules
 
 - **Never edit `../kama` from here.** A compiler or std gap goes in [KAMA_GAPS.md](KAMA_GAPS.md), with a minimal repro
@@ -2191,8 +2216,8 @@ it is no longer the pinned version, which a policy cannot undo (kyoten's KYR-13,
 160.0 updated itself during a run, and kyoten's Windows machine's had become 161.0.1); and Edge and Chrome as installed
 are left out (`KAMA_BROWSERS_INSTALLED=0`),
 since they run on a real GPU, which a hosted runner has none of. On Linux the gate runs under Xvfb, so a window opens.
-Off Win32 natively a window has no native handle until `@kama/window`'s WIN-12, so its surface is refused, in its words,
-until GPU-11: the tests and both examples hold that there, and GPU-11 turns the holds red. The case holding that an
+On macOS a window has no native handle until `@kama/window`'s WIN-12, so its surface is refused, in its words, until
+GPU-11: the tests and both examples hold that there, and GPU-11 turns the holds red. The case holding that an
 adapter asked for without `forceFallbackAdapter` is not the fallback one is judged by the adapters the machine offers
 (`gputests_hardware_adapters`): where each is a CPU's, as a hosted runner's llvmpipe is, it holds that the request is
 answered by one. In a browser, Firefox's fallback adapter is WARP, Direct3D 12's, so off Windows it offers none, as Metal

@@ -5,9 +5,9 @@ tested. What comes next is [ROADMAP.md](ROADMAP.md), why the package departs fro
 [AGENTS.gpu.md](AGENTS.gpu.md), which of webgpu.h's functions it calls is [COVERAGE.md](COVERAGE.md), and its history
 is the git log and [CHANGELOG.md](CHANGELOG.md).
 
-**Where it stands** (0.1.3, published 2027-01-02; kama 0.10.0): the render pipeline set, compute pipelines and passes, queries and
+**Where it stands** (0.1.4, kama 0.10.0): the render pipeline set, compute pipelines and passes, queries and
 timestamps, indirect draws and dispatches, and render bundles, offscreen and on a surface on an `@kama/window` window. Natively on wgpu-native v29.0.1.1: on Windows, over Vulkan or Direct3D 12,
-with a surface; on Linux and macOS offscreen, a surface refused there in its words until GPU-11. On the web through
+and on Linux, over Vulkan on X11, with a surface; on macOS offscreen, a surface refused there in its words until GPU-11. On the web through
 emscripten's emdawnwebgpu, in headless Edge, Chrome for Testing and Firefox on a canvas. It calls 133 of webgpu.h's
 207 functions.
 
@@ -731,8 +731,8 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
   it was last configured. On the web a canvas the browser gives no WebGPU context (a browser without WebGPU, or a
   canvas holding another kind of context) is refused, `Refused("the browser gives this canvas no WebGPU context")`,
   where emdawnwebgpu's own check would end the program. Natively a window with no native handle (`NativeKind::None`)
-  is refused, `Refused("no surface for this window on this system")`: every window off Win32 so far, since `@kama/window`
-  answers only Win32's handles. **A surface holds its window** (a `NativeWindow`, `@kama/window`'s counted handle), so the two
+  is refused, `Refused("no surface for this window on this system")`: every macOS window so far, since `@kama/window`
+  answers Win32's and X11's handles alone. **A surface holds its window** (a `NativeWindow`, `@kama/window`'s counted handle), so the two
   drop in either order, and so do adapter options made with it and a frame from it.
 - **Once the window's `Window` is dropped, the window is closed, and the surface never reaches it again:**
   - `configure` refuses with `ConfigureError::Closed`;
@@ -770,7 +770,8 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
   hands emdawnwebgpu a size of 0, which leaves them alone. Drawing below the window's resolution is a render to a
   texture scaled into the frame. It checks everything against the surface's own answer for the device's adapter before
   WebGPU sees it, since wgpu-native aborts the process on every invalid configure and a browser throws:
-  - `NoArea`: the window has no area, as a minimised one has; the routine answer is to skip frames until it has one;
+  - `NoArea`: the window has no area, as a minimised one has on Win32; the routine answer is to skip frames until it has
+    one. On X11 a minimised window keeps its size, so it is configured as any other;
   - `TooLarge(most)`: past the device's `maxTextureDimension2D`, which `DeviceOptions` can raise up to the adapter's;
   - `NotOffered(words)`: a choice the surface does not offer, named, or one the browser refused by throwing, in its
     words: emdawnwebgpu lets the exception out, and the seam catches it, so it never ends the program. The surface keeps
@@ -779,8 +780,10 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
   - `NoWindow`: an adopted surface, which has no window to size it, and which its maker configures.
 - **`surface.acquire() -> Result<SurfaceTexture, SurfaceError>`.** `SurfaceError` is:
   - `Occluded`: the window is hidden or minimised; natively the acquire sleeps 32 ms first, so a loop that skips the
-    frame does not spin;
-  - `Outdated` and `Lost`: configure again;
+    frame does not spin. wgpu answers it on Metal alone: on X11 a window that is minimised, covered or hidden gives its
+    frames as if it were shown;
+  - `Outdated` and `Lost`: configure again. A window resized since its last `pump()` answers `Outdated` on X11, and a
+    configure before the next pump, at the size it had, is taken;
   - `Timeout`: try the next frame;
   - `Failed`: anything else;
   - `Closed`: the window is closed, so drop the surface;
@@ -795,15 +798,15 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
   - `present()` consumes the frame. On the web the seam skips the explicit present, which emdawnwebgpu aborts on, and
     on every leg a frame whose window has closed is dropped instead.
 
-What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-11-11):
+What each leg's surface answers, measured (Windows 2026-11-10, Linux 2027-01-01 under Xvfb, the web 2026-11-11):
 
-| | native (Vulkan, an AMD Radeon 880M) | web (Chrome 157 and Edge 157 headless, the same GPU, a canvas) |
-|---|---|---|
-| formats, in order | RGBA8UnormSrgb, BGRA8UnormSrgb, RGBA8Unorm, BGRA8Unorm, RGB10A2Unorm | BGRA8Unorm (the preferred canvas format), RGBA8Unorm, RGBA16Float |
-| present modes | Immediate, Fifo, FifoRelaxed | Fifo |
-| alpha modes | Opaque | Opaque, Premultiplied |
-| usages | RenderAttachment, TextureBinding, CopySrc | none answered; the package fills in what a WebGPU canvas accepts (RenderAttachment, TextureBinding, CopySrc, CopyDst) until Dawn answers |
-| 0.5 grey through the sRGB view, the linear one | 188, 128 | 188, 128 (BGRA8Unorm through BGRA8UnormSrgb) |
+| | native (Windows, Vulkan, an AMD Radeon 880M) | native (Linux, Vulkan on X11: an RTX 4090; lavapipe) | web (Chrome 157 and Edge 157 headless, on the Radeon, a canvas) |
+|---|---|---|---|
+| formats, in order | RGBA8UnormSrgb, BGRA8UnormSrgb, RGBA8Unorm, BGRA8Unorm, RGB10A2Unorm | BGRA8UnormSrgb, BGRA8Unorm | BGRA8Unorm (the preferred canvas format), RGBA8Unorm, RGBA16Float |
+| present modes | Immediate, Fifo, FifoRelaxed | Fifo, Immediate; lavapipe Immediate, Mailbox, Fifo, FifoRelaxed | Fifo |
+| alpha modes | Opaque | Opaque; lavapipe Opaque, Inherit | Opaque, Premultiplied |
+| usages | RenderAttachment, TextureBinding, CopySrc | RenderAttachment, TextureBinding, CopySrc | none answered; the package fills in what a WebGPU canvas accepts (RenderAttachment, TextureBinding, CopySrc, CopyDst) until Dawn answers |
+| 0.5 grey through the sRGB view, the linear one | 188, 128 | 188, 128 | 188, 128 (BGRA8Unorm through BGRA8UnormSrgb) |
 
 ## Tests
 
@@ -814,8 +817,8 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   render and compute pipeline calls' aborts, its aborts on a render bundle it refuses, and its taking a colour target the
   fragment stage never writes among them;
 - `kama check` on the package and its tests;
-- `tests/`, one program run as a `std::app` `App`, a step a tick: 524 cases natively with a display, debug and release
-  (Linux, where no surface is offered yet).
+- `tests/`, one program run as a `std::app` `App`, a step a tick: 561 cases natively with a display, debug and release
+  (Linux, on an RTX 4090; 560 on lavapipe).
   Among them the compute cases (`tests/src/compute.kama`): `@kama/graphics`' scatter first, records written at the
   slots a second buffer names, one thread a word, read back through `copyBufferToBuffer` with every other slot's words
   kept, its layout given and read from the shader.
@@ -860,6 +863,7 @@ What each leg's surface answers, measured (natively 2026-11-10, on the web 2026-
   it is kept for a host with no GPU.
 
 What runs on one leg only: wgpu-native's own timing (an error in the channel when its call returns, a scope's pop ready
-at once, the seam's scopes) and its aborts natively; a window wider than `maxTextureDimension2D` on the web, since no
-native window here is that wide. A minimised window is the native `NoArea`, and a canvas the page does not display the
-web's.
+at once, the seam's scopes) and its aborts natively; a window wider than `maxTextureDimension2D` on the web, and
+natively on X11, whose server makes a window that wide where no window manager keeps it narrower. A minimised window is
+Win32's `NoArea`, and a canvas the page does not display the web's. A window resized, hidden or widened from outside its
+program is X11's, whose server takes it from any program (`tests/csrc/gputests_x11.c`).

@@ -5,6 +5,15 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+0.1.4. A program that builds on 0.1.3 needs no change.
+
+### Added
+
+- **A surface on Linux** (GPU-11, 2027-01-01): `Surface.make` takes an X11 window, where it refused it as having no
+  surface, so a program draws in a window there as on Windows. On a Wayland desktop the window is XWayland's. It needs the
+  handle `@kama/window` 0.1.1 answers. On X11 a minimised window keeps its size and goes on giving frames, where on Win32
+  it has no area.
+
 ## [0.1.3] — 2027-01-02
 
 A program that builds on 0.1.2 needs a newer kama, and no other change.
