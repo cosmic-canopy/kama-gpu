@@ -11,7 +11,7 @@ in the git log.
 > **`GPU-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: GPU-24**
+**Next id: GPU-25**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -49,3 +49,4 @@ The next row below that it pulls moves up here when it does.
 | GPU-11 | **A surface on every platform**: Wayland through `@kama/window`'s native handle, as Win32's, X11's and Cocoa's are, X11's run on the Steam Deck, and Android's window | [detail](ROADMAP_DETAIL.md#platforms) |
 | GPU-21 | **wgpu-native on wgpu 30 or later**, once released (its PR #630): the pin moved, and the read-only depth-stencil attachment the package begins writable on Direct3D 12 retired with it ([AGENTS.gpu.md](AGENTS.gpu.md) item 13) | [detail](ROADMAP_DETAIL.md#wgpu-30) |
 | GPU-22 | **Timestamps natively on a Mac**, offered again once wgpu resolves them after the GPU has written them (its #11237) and the pin carries it ([AGENTS.gpu.md](AGENTS.gpu.md) item 24) | [detail](ROADMAP_DETAIL.md#metal-timestamps) |
+| GPU-24 | **A callback field typed again**: `Optional` of its function, once every manifest asks for kama 0.10.20 or later, in place of the opaque pointer that builds on the kamas before it too | [detail](ROADMAP_DETAIL.md#callback-fields) |

@@ -2201,6 +2201,15 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **The cases** change the window by AppKit's own calls (`tests/csrc/gputests_cocoa.m`).
     - **Mutations: 14 of 14 caught,** two of them once the cases were sharpened: a colour space left out, which macOS 26
       fills in, and a view never told to host its layer, which it shows all the same.
+27. **Built on 2027-01-02: the bindings on kama 0.10.20 and later** (kyoten's Linux box). kama's KR-817 makes no function
+    null, so it refuses `@generate(zero)` on a record with a bare `fnptr` field, and refused this package: the ten
+    `WGPU…CallbackInfo` records, and the device descriptor that holds two of them.
+    - **The field is an opaque pointer now, a stopgap,** as a `WGPUProc…` is, its function named in a comment beside it.
+      Nothing in the package fills one in kama, since the seam's C does. GPU-24 gives it its type back.
+    - **`Optional` of the function is the lasting form, and could not be used yet.** It is one pointer wide from 0.10.20
+      alone. Before it is 16 bytes, and kama's own assertion on each field's size refuses the build, on the released 0.10.0
+      too. A check passes there, since only a build meets the C compiler: **a change to the bindings is built on the oldest
+      kama the manifest takes and on the newest, never only checked.**
 
 ## Rules
 

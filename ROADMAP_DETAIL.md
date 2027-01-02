@@ -261,3 +261,15 @@ Metal. What to do once wgpu's fix is released (its #11593 on that day, open) and
   A program that makes a set a frame meets it, so the package counts them and refuses the 33rd in its own words, unless
   wgpu does by then;
 - Firefox's leg on a Mac drops `--raced-times` the day its case fails, which is Firefox taking the same fix.
+
+<a id="callback-fields"></a>
+
+## GPU-24: a callback field typed again
+
+Opaque since 2027-01-02, a stopgap ([AGENTS.gpu.md](AGENTS.gpu.md) item 27): `public UnsafePtr callback` in the ten
+`WGPU…CallbackInfo` records of `src/native/webgpu.gen.kama`, filled by `cast<UnsafePtr>(aFunction)`. When the released kama
+is 0.10.20 or later and every manifest's `"kama"` minimum moves past it:
+
+- `tools/wgpugen`'s `emitStructs` writes `Optional<WGPU…Callback>` in its place, and `tools/check-bindings.sh --write` the
+  file. That form was built on 2027-01-02 and is refused by any kama before 0.10.20, whose `Optional` of a function is 16
+  bytes, so the minimum moves first, in the same commit.

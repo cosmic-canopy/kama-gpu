@@ -18,6 +18,12 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A window the system shows none of (hidden, minimised, wholly covered, or any while the session is locked) answers
   `Occluded`. A resized window answers nothing: configure again when `framebufferSize()` changes, as on every system.
 
+### Fixed
+
+- **It builds on kama 0.10.20 and later** (2027-01-02), which 0.1.3 does not. From there no function is null in kama (its
+  KR-817), and ten records of the WebGPU binding hold a callback that a zeroed one leaves null. Every kama since 0.9.1523
+  takes this version, the released 0.10.0 among them. Nothing a program calls changes.
+
 ## [0.1.3] — 2027-01-02
 
 A program that builds on 0.1.2 needs a newer kama, and no other change.

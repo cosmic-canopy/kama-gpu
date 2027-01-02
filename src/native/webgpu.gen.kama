@@ -1394,7 +1394,7 @@ type extern value WGPUChainedStruct {
 type extern value WGPUBufferMapCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUBufferMapCallback callback;
+    public UnsafePtr callback;   // a WGPUBufferMapCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1403,7 +1403,7 @@ type extern value WGPUBufferMapCallbackInfo {
 type extern value WGPUCompilationInfoCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUCompilationInfoCallback callback;
+    public UnsafePtr callback;   // a WGPUCompilationInfoCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1412,7 +1412,7 @@ type extern value WGPUCompilationInfoCallbackInfo {
 type extern value WGPUCreateComputePipelineAsyncCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUCreateComputePipelineAsyncCallback callback;
+    public UnsafePtr callback;   // a WGPUCreateComputePipelineAsyncCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1421,7 +1421,7 @@ type extern value WGPUCreateComputePipelineAsyncCallbackInfo {
 type extern value WGPUCreateRenderPipelineAsyncCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUCreateRenderPipelineAsyncCallback callback;
+    public UnsafePtr callback;   // a WGPUCreateRenderPipelineAsyncCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1430,7 +1430,7 @@ type extern value WGPUCreateRenderPipelineAsyncCallbackInfo {
 type extern value WGPUDeviceLostCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUDeviceLostCallback callback;
+    public UnsafePtr callback;   // a WGPUDeviceLostCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1439,7 +1439,7 @@ type extern value WGPUDeviceLostCallbackInfo {
 type extern value WGPUPopErrorScopeCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUPopErrorScopeCallback callback;
+    public UnsafePtr callback;   // a WGPUPopErrorScopeCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1448,7 +1448,7 @@ type extern value WGPUPopErrorScopeCallbackInfo {
 type extern value WGPUQueueWorkDoneCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPUQueueWorkDoneCallback callback;
+    public UnsafePtr callback;   // a WGPUQueueWorkDoneCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1457,7 +1457,7 @@ type extern value WGPUQueueWorkDoneCallbackInfo {
 type extern value WGPURequestAdapterCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPURequestAdapterCallback callback;
+    public UnsafePtr callback;   // a WGPURequestAdapterCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1466,7 +1466,7 @@ type extern value WGPURequestAdapterCallbackInfo {
 type extern value WGPURequestDeviceCallbackInfo {
     public UnsafePtr nextInChain;
     public int32 mode;
-    public WGPURequestDeviceCallback callback;
+    public UnsafePtr callback;   // a WGPURequestDeviceCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }
@@ -1474,7 +1474,7 @@ type extern value WGPURequestDeviceCallbackInfo {
 @generate(zero)
 type extern value WGPUUncapturedErrorCallbackInfo {
     public UnsafePtr nextInChain;
-    public WGPUUncapturedErrorCallback callback;
+    public UnsafePtr callback;   // a WGPUUncapturedErrorCallback, or null
     public UnsafePtr userdata1;
     public UnsafePtr userdata2;
 }

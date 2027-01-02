@@ -590,6 +590,8 @@ type resource Names {
         }
     }
 
+    public unsafe const fn bool isCallback(const ref string ktype) { return hasName(xs: this.callbacks, name: ktype); }
+
     // The kama spelling of C type `ctypeRaw`, or "" for one this generator will not guess at (the declaration is then
     // skipped and reported, never emitted quietly wrong). `constPtrOk`: a `const` pointer may be `UnsafePtr<const void>`
     // (returns only: a `void*` passed where C wants `const void*` is a legal conversion, so parameters stay `UnsafePtr`).
@@ -630,7 +632,7 @@ type resource Names {
         if (t == "WGPUFlags") { return "uint64"; }
         // A proc-pointer typedef is held as an opaque pointer; a callback typedef is a real `fnptr`.
         if (t.startsWith(prefix: "WGPUProc")) { return "UnsafePtr"; }
-        if (hasName(xs: this.callbacks, name: t)) { return copy t; }
+        if (this.isCallback(ktype: t)) { return copy t; }
         if (hasName(xs: this.handles, name: t)) { return "UnsafePtr"; }
         if (hasName(xs: this.enums, name: t)) { return "int32"; }
         if (hasName(xs: this.flags, name: t)) { return "uint64"; }
@@ -823,7 +825,8 @@ unsafe fn bool paramsOf(const ref Names names, const ref string paramsRaw, ref s
     return true;
 }
 
-// Callback typedefs -> a `fnptr`, so a descriptor's `callback` field is typed and takes a kama function.
+// Callback typedefs -> a `fnptr`, the type a kama function is given to become one. A descriptor's `callback` field is an
+// opaque pointer to it (emitStructs says why).
 // `@callerThread`: the backend calls back on the thread that drove it (the frame loop, or the browser's event loop).
 unsafe fn void emitCallbacks(ref DynamicArray<uint8> dst, ref DynamicArray<string> exports, ref Report report,
                              const ref Names names, const ref Header native, const ref Header web) {
@@ -921,7 +924,11 @@ unsafe fn void emitStructs(ref DynamicArray<uint8> dst, ref DynamicArray<string>
                 string why = "struct ${name}: field `${fname}` is a kama reserved word (left out)";
                 report.skip(why: why);
             } else {
+                // A callback may be NULL, as a zeroed descriptor's is. Its own type refuses that from kama 0.10.20 (KR-817),
+                // and `Optional` of it is one pointer wide, as C's field is, only from there. Until the package asks for
+                // that kama, the field is an opaque pointer, which both take: `cast<UnsafePtr>(aFunction)` fills it.
                 string row = "    public ${ktype} ${fname};";
+                if (names.isCallback(ktype: ktype)) { row = "    public UnsafePtr ${fname};   // a ${ktype}, or null"; }
                 rows.add(item: give row);
             }
             f = f + 1;
