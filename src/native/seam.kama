@@ -260,11 +260,13 @@ unsafe fn UnsafePtr textureViewIn(UnsafePtr texture, int32 format) {
     return gpuseam_texture_view_in(texture: texture, format: format);
 }
 
-extern fn int32 gpuseam_surface_configure(UnsafePtr surface, UnsafePtr config, UnsafePtr<uint8> words, int32 capacity);
+extern fn int32 gpuseam_surface_configure(UnsafePtr surface, int32 kind, UnsafePtr window, UnsafePtr config,
+                                          UnsafePtr<uint8> words, int32 capacity);
 extern fn int32 gpuseam_surface_format_taken(int32 format);
 
-unsafe fn int32 configureSurface(UnsafePtr surface, UnsafePtr config, UnsafePtr<uint8> words, int32 capacity) {
-    return gpuseam_surface_configure(surface: surface, config: config, words: words, capacity: capacity);
+unsafe fn int32 configureSurface(UnsafePtr surface, int32 kind, UnsafePtr window, UnsafePtr config, UnsafePtr<uint8> words,
+                                 int32 capacity) {
+    return gpuseam_surface_configure(surface: surface, kind: kind, window: window, config: config, words: words, capacity: capacity);
 }
 unsafe fn int32 surfaceFormatTaken(int32 format) { return gpuseam_surface_format_taken(format: format); }
 

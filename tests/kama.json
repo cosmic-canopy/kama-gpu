@@ -10,7 +10,8 @@
   "cincludes": ["csrc"],
   "csources": [
     "csrc/gputests.c",
-    { "path": "csrc/gputests_x11.c", "compileFor": ["OS_LINUX"] }
+    { "path": "csrc/gputests_x11.c", "compileFor": ["OS_LINUX"] },
+    { "path": "csrc/gputests_cocoa.m", "compileFor": ["OS_MACOS"] }
   ],
   "link": [{ "name": "X11", "compileFor": ["OS_LINUX"] }],
   "modules": {

@@ -8,10 +8,24 @@
 // Minimises `hwnd` (minimised 1) or restores it (0) without activating it: 1 when done, -1 off Windows and on the web.
 int32_t gputests_minimise(void *hwnd, int32_t minimised);
 
-// On X11, the window's size set, and the window hidden (shown 0) or shown again, by another program than its own, which
-// reads of it at its next pump: 1 when the server says it is so, 0 when a window manager kept it otherwise, -1 off X11.
+// The window's size in pixels set, and the window hidden (shown 0) or shown again, never given the focus: 1 when the
+// system says it is so, 0 when it kept it otherwise, -1 off X11 and macOS. On X11 another program than its own does it, so
+// it reads of it at its next pump; on macOS AppKit does it at once.
 int32_t gputests_system_resize(void *window, int32_t width, int32_t height);
 int32_t gputests_system_show(void *window, int32_t shown);
+
+// On macOS, where a window under another gives no frames: the window put over every other program's, without the focus
+// (1), and whether the system shows any of it (1 or 0), which it tells at a pump. -1 elsewhere.
+int32_t gputests_system_raise(void *window);
+int32_t gputests_system_seen(void *window);
+
+// On macOS, the Metal layer the window's view hosts, NULL when it hosts none; its scale and its colour space set wrong; whether
+// its scale is its window's (1 or 0); and its colour space: 0 none, 1 sRGB, 2 extended linear sRGB, 3 another. NULL or -1
+// elsewhere.
+void *gputests_layer(void *window);
+void gputests_layer_disturb(void *window);
+int32_t gputests_layer_scaled(void *window);
+int32_t gputests_layer_space(void *window);
 
 // Natively, the adapters `instance` offers that are not a CPU's (wgpuInstanceEnumerateAdapters on its own backends,
 // each `adapterType` read): 0 on a machine whose only adapter runs in software, as a hosted runner's llvmpipe does. -1 on

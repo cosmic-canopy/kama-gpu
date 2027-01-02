@@ -5327,6 +5327,18 @@ type resource SurfaceState {
     }
 }
 
+// The seam's number for a window's kind (csrc/gpuseam.h).
+fn int32 kindValue(NativeKind k) {
+    return match (k) {
+        case None: 0;
+        case Win32: 1;
+        case X11: 2;
+        case Wayland: 3;
+        case Cocoa: 4;
+        case Canvas: 5;
+    };
+}
+
 // A surface on a window, which WebGPU presents into. It holds the window, so the two drop in either order: once the
 // window's `Window` is dropped the window is closed, and the surface refuses everything that would reach it (Closed).
 // A copy shares the surface, its window and how it was configured.
@@ -5337,14 +5349,7 @@ type resource Surface implements Copyable<This>(bare: give) {
 
     public unsafe ctor Result<Surface, GpuError> make(const ref Instance instance, const ref Window window) {
         NativeWindow n = window.nativeHandle();
-        int32 kind = match (n.kind()) {
-            case None: 0;
-            case Win32: 1;
-            case X11: 2;
-            case Wayland: 3;
-            case Cocoa: 4;
-            case Canvas: 5;
-        };
+        int32 kind = kindValue(k: n.kind());
         UnsafePtr h = createSurface(instance: instance.raw(), kind: kind, display: n.display(), window: n.window());
         if (h == null) {
             // On the web the seam asks the canvas first, so a NULL there is a canvas the browser gives no WebGPU
@@ -5377,7 +5382,8 @@ type resource Surface implements Copyable<This>(bare: give) {
 
     // Draw into it with `device`, as `config` says, at the window's size in pixels as of its last `pump()`: the window
     // is the one writer of its size (AGENTS.gpu.md item 10, decision 2), as a WebGPU canvas's `configure()` takes none.
-    // Configure again when an acquire says Outdated or Lost, or the window is resized. Everything is checked against
+    // Configure again when an acquire says Outdated or Lost, or the window is resized, which an acquire does not say on
+    // macOS, where a frame of the old size is stretched over the window. Everything is checked against
     // what the surface offers the device's adapter before WebGPU sees it, and refused in a ConfigureError: NoArea while
     // the window has none (minimised), Closed once the window is closed, which the surface never reaches again, and
     // NoWindow for an adopted surface, which its maker configures.
@@ -5415,8 +5421,9 @@ type resource Surface implements Copyable<This>(bare: give) {
         // A browser may refuse by throwing (GPU-14), which the seam catches: the program hears it, and the surface keeps
         // whatever configure it had.
         InlineArray<uint8>#(512) said = [0; 512];
-        int32 n = configureSurface(surface: this.raw(), config: cast<UnsafePtr>(addr(of: c)), words: addr(of: said[0]),
-                                   capacity: MESSAGE_BYTES);
+        NativeWindow on = this.state.heldWindow();
+        int32 n = configureSurface(surface: this.raw(), kind: kindValue(k: on.kind()), window: on.window(),
+                                   config: cast<UnsafePtr>(addr(of: c)), words: addr(of: said[0]), capacity: MESSAGE_BYTES);
         if (n >= 0) {
             string words = textOf(buf: said, length: n);
             return Result::Err(error: ConfigureError::NotOffered(words: give words));

@@ -18,7 +18,15 @@
     "native": { "visibility": "internal" }
   },
   "cincludes": ["csrc"],
-  "csources": ["csrc/gpuseam.c"],
+  "csources": [
+    "csrc/gpuseam.c",
+    { "path": "csrc/gpuseam_metal.m", "compileFor": ["OS_MACOS"] }
+  ],
+  "ldflags": [
+    { "flag": "-Wl,-framework,Cocoa", "compileFor": ["OS_MACOS"] },
+    { "flag": "-Wl,-framework,CoreGraphics", "compileFor": ["OS_MACOS"] },
+    { "flag": "-Wl,-framework,QuartzCore", "compileFor": ["OS_MACOS"] }
+  ],
   "jsLibraries": ["js/gpuseam.js"],
   "dependencies": {
     "@kama/window": { "version": "^0.1.1" }

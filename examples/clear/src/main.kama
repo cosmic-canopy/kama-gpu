@@ -17,7 +17,7 @@ import {
     std::app::App, std::app::Lifecycle, std::app::run, std::app::Pace, std::app::quit,
     std::fmt::ParseError, std::fmt::Parseable,
     std::memory::Owned,
-    std::time::sleep, std::time::Duration,
+    std::time::sleep, std::time::Duration, std::time::Instant, std::time::monotonicNow,
     gpu::Instance, gpu::Adapter, gpu::AdapterOptions, gpu::AdapterRequest, gpu::AdapterStatus, gpu::DeviceOptions,
     gpu::Device, gpu::Queue, gpu::DeviceRequest, gpu::DeviceStatus, gpu::GpuError, gpu::PowerPreference,
     gpu::Surface, gpu::SurfaceTexture, gpu::SurfaceError, gpu::SurfaceCapabilities, gpu::SurfaceConfig,
@@ -90,6 +90,7 @@ type resource Clear implements App {
     bool ready = false;
     int32 frames = 0;
     int32 skipped = 0;
+    Instant drawn = monotonicNow();   // the last frame presented, or the start
     int32 settled = 0;
 
     public unsafe ctor make() { this.limit = frameLimit(); }
@@ -250,6 +251,7 @@ type resource Clear implements App {
                 };
                 give frame.present();
                 this.frames = this.frames + 1;
+                this.drawn = monotonicNow();
             }
             case Err(error: e): {
                 this.skipped = this.skipped + 1;
@@ -259,6 +261,8 @@ type resource Clear implements App {
                     case Failed: { println(s: "clear: the surface failed"); this.stage = 4; }
                     case _: { }
                 };
+                // A check has nobody to uncover its window or unlock the screen: it ends, where a program would wait.
+                if (this.limit > 0 && this.drawn.elapsed().asMillis() > 10000) { string why = e.message(); this.fail(words: "no frame for 10 s: " + why); return; }
             }
         };
         if (this.limit > 0 && this.frames >= this.limit) { this.stage = 4; }

@@ -8,7 +8,7 @@ groups, render and compute pipelines made both ways, passes described in full wi
 dispatches, render bundles, queries and timestamps, copies and polled readbacks, and a surface on an `@kama/window` window
 with a typed acquire: 133 of `webgpu.h`'s 207 functions
 ([COVERAGE.md](COVERAGE.md)). Natively it runs on wgpu-native v29.0.1.1 on Windows, Linux and macOS, with a surface on
-Windows and on Linux's X11, and on macOS once `@kama/window` answers Cocoa's handle (GPU-11); on the web through
+each, on Linux through X11; on the web through
 emscripten's emdawnwebgpu, in Chrome, Edge and Firefox. `examples/triangle` draws through all of it. It is tested
 natively and in headless Edge, Firefox and Chrome for Testing. [SPEC.md](SPEC.md) is what it is,
 [ROADMAP.md](ROADMAP.md) what comes next, and [COVERAGE.md](COVERAGE.md) how much of `webgpu.h` it calls.

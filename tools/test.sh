@@ -144,19 +144,8 @@ fetchCases() {
 hasLine() { grep -qxF -e "$2" -e "$2"$'\r' "$1"; }
 wasm=0
 if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm=1; fi
-# @kama/window gives a macOS window no native handle yet (its WIN-12), so there an example's surface is refused, in its
-# own words, until GPU-11: held there, so GPU-11 turns the hold red and the example runs.
 onDarwin=0
 [ "$(uname -s)" != Darwin ] || onDarwin=1
-surfaceRefused() {
-    local log="$1" example="$2"
-    if hasLine "$log" "$example: no surface for this window on this system"; then
-        echo "ok   on macOS, examples/$example's surface is refused, in its words, until GPU-11"
-    else
-        echo "FAIL on macOS, examples/$example's surface was not refused as it is until GPU-11: its log is $log"
-        failed=1
-    fi
-}
 # What a browser's leg differs in, one flag a line, the tests' arguments after `--`, by what the browser is
 # (tools/browsers.mjs kind). Firefox differs from Dawn in six ways its run passes: it has no immediates, so
 # maxImmediateSize is held to 0 (--no-immediates); its WGSL compiler is naga, which gives no warnings
@@ -304,14 +293,6 @@ printf 'line %s\n' 1 2 3 > tests/out/crafted-build.log
 gateCase "a failed build shows its log's end, then is named, and the gate goes on" \
     $'line 1\nline 2\nline 3\n'"FAIL the crafted program did not build: its log is tests/out/crafted-build.log"$'\n'"failed=1" \
     "$(failed=0; buildFailed "the crafted program" tests/out/crafted-build.log; echo "failed=$failed")"
-printf 'clear: no surface for this window on this system\r\n' > tests/out/crafted-surface.log
-gateCase "on macOS, an example whose surface is refused in its words is held" \
-    "ok   on macOS, examples/clear's surface is refused, in its words, until GPU-11"$'\n'"failed=0" \
-    "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
-printf 'clear: 60 frames presented\n' > tests/out/crafted-surface.log
-gateCase "on macOS, an example that made a surface fails the hold, GPU-11's to change" \
-    "FAIL on macOS, examples/clear's surface was not refused as it is until GPU-11: its log is tests/out/crafted-surface.log"$'\n'"failed=1" \
-    "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
 # A log far past any pipe's size, its build line first, as a run's is: read through a pipe, `grep -q` cut the writer
 # off and pipefail failed the line found (macOS's runner).
 { echo "build: debug"; head -c 2000000 /dev/zero | tr '\0' x | fold -w 100; } > tests/out/crafted-long.log
@@ -427,12 +408,8 @@ else
     must "kama pkg install examples/clear/kama.json" quiet "$KAMA" pkg install examples/clear/kama.json
     if ! "$KAMA" build examples/clear/kama.json -o "tests/out/clear$EXE" > tests/out/build-clear.log 2>&1; then
         buildFailed "examples/clear" tests/out/build-clear.log
-    elif [ "$onDarwin" = 0 ]; then
-        logged "examples/clear, 60 frames" tests/out/run-clear.log "tests/out/clear$EXE" --frames 60
     else
-        "tests/out/clear$EXE" --frames 60 > tests/out/run-clear.log 2>&1 || true
-        cat tests/out/run-clear.log
-        surfaceRefused tests/out/run-clear.log clear
+        logged "examples/clear, 60 frames" tests/out/run-clear.log "tests/out/clear$EXE" --frames 60
     fi
 fi
 
@@ -451,13 +428,9 @@ if [ -n "${KAMA_WINDOW_NO_DISPLAY:-}" ]; then
     echo "skip KAMA_WINDOW_NO_DISPLAY is set"
 elif ! "$KAMA" build examples/triangle/kama.json -o "tests/out/triangle$EXE" > tests/out/build-triangle.log 2>&1; then
     buildFailed "examples/triangle" tests/out/build-triangle.log
-elif [ "$onDarwin" = 0 ]; then
+else
     logged "examples/triangle, 60 frames" tests/out/run-triangle.log "tests/out/triangle$EXE" --frames 60
     readBack tests/out/run-triangle.log "native"
-else
-    "tests/out/triangle$EXE" --frames 60 > tests/out/run-triangle.log 2>&1 || true
-    cat tests/out/run-triangle.log
-    surfaceRefused tests/out/run-triangle.log triangle
 fi
 
 step "xfail: a moved-from encoder"

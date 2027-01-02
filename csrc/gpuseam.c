@@ -1890,11 +1890,18 @@ extern int32_t gpuseam_web_surface_configure(WGPUSurface surface, const WGPUSurf
 extern int32_t gpuseam_web_canvas_takes(int32_t format);
 #endif
 
-int32_t gpuseam_surface_configure(WGPUSurface surface, const WGPUSurfaceConfiguration *config, uint8_t *words, int32_t capacity) {
+int32_t gpuseam_surface_configure(WGPUSurface surface, int32_t kind, void *window, const WGPUSurfaceConfiguration *config,
+                                  uint8_t *words, int32_t capacity) {
 #if defined(__EMSCRIPTEN__)
+    (void)kind; (void)window;
     return gpuseam_web_surface_configure(surface, config, words, capacity);
 #else
     (void)words; (void)capacity;
+#if defined(__APPLE__)
+    if (kind == 4 && window != NULL) gpuseam_metal_fit(window, (int32_t)config->format);
+#else
+    (void)kind; (void)window;
+#endif
     wgpuSurfaceConfigure(surface, config);
     return -1;
 #endif
@@ -1943,9 +1950,19 @@ WGPUSurface gpuseam_create_surface(WGPUInstance instance, int32_t kind, void *di
     xlib.window = (uint64_t)(uintptr_t)window;
     d.nextInChain = &xlib.chain;
     return wgpuInstanceCreateSurface(instance, &d);
+#elif defined(__APPLE__)
+    (void)display;
+    if (kind != 4 || window == NULL) return NULL;
+    WGPUSurfaceSourceMetalLayer metal;
+    memset(&metal, 0, sizeof metal);
+    metal.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
+    metal.layer = gpuseam_metal_layer(window);
+    if (metal.layer == NULL) return NULL;
+    d.nextInChain = &metal.chain;
+    return wgpuInstanceCreateSurface(instance, &d);
 #else
     (void)instance; (void)kind; (void)display; (void)window;
-    return NULL;   // Cocoa comes with macOS's leg
+    return NULL;
 #endif
 }
 
