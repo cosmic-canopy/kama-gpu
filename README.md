@@ -3,7 +3,7 @@
 The safe WebGPU binding for [kama](https://kama-lang.org). wgpu handles are RAII resources, `AddRef` is a copy, and the
 surface acquire is typed and names `Occluded`. It grows toward the whole of `webgpu.h`. It is a binding, not a renderer.
 
-**Status (0.1.2):** a device and its errors, buffers, textures, views and samplers, shader modules, layouts and bind
+**Status (0.1.3):** a device and its errors, buffers, textures, views and samplers, shader modules, layouts and bind
 groups, render and compute pipelines made both ways, passes described in full with their commands, indirect draws and
 dispatches, render bundles, queries and timestamps, copies and polled readbacks, and a surface on an `@kama/window` window
 with a typed acquire: 133 of `webgpu.h`'s 207 functions
@@ -16,13 +16,13 @@ The design is kama's (its `docs/ROADMAP_DETAIL.md` § 8, KR-25).
 
 ## Using it
 
-It needs kama 0.9.1126 or later. A program names it, and `@kama/window` too when it opens a window itself, and sets
+It needs kama 0.9.1523 or later. A program names it, and `@kama/window` too when it opens a window itself, and sets
 `"webgpu": true` in its own `kama.json` (kama reads that key from the root manifest only):
 
 ```json
 "dependencies": {
-  "@kama/gpu": { "version": "^0.1.2" },
-  "@kama/window": { "version": "^0.1.0" }
+  "@kama/gpu": { "version": "^0.1.3" },
+  "@kama/window": { "version": "^0.1.1" }
 },
 "webgpu": true
 ```

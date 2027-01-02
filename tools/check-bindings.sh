@@ -83,9 +83,10 @@ fi
 # calls through csrc/gpuseam.c, and writes the report. The counts it heads with are a ratchet: --write refuses a lower
 # one unless --lower-coverage is passed too, since lowering it is a decision.
 # Each function a file declares, gated or not, as `--refs line:column` (1-based line, 0-based column, at its name).
+# Its name is the last word before the `(`: a return type may hold a space, as `UnsafePtr<const void>` does.
 asks() {
     awk '{ d = $0; sub(/^@compileFor\([^)]*\) /, "", d) }
-         d ~ /^unsafe fn [^ (]+ [A-Za-z0-9_]+\(/ { split(d, w, " "); split(w[4], p, "("); printf " --refs %d:%d", NR, index($0, " " p[1] "(") }' "$1"
+         d ~ /^unsafe fn [^(]+ [A-Za-z0-9_]+\(/ { split(d, p, "("); n = split(p[1], w, " "); printf " --refs %d:%d", NR, index($0, " " w[n] "(") }' "$1"
 }
 calledOf() { sed -n "s/^\*\*$2[^:]*: \([0-9][0-9]*\) of .*/\1/p" "$1" | head -1; }
 # The rules first, on a fixture that holds each one whatever the package calls today (tools/wgpugen/tests/coverage):
@@ -103,11 +104,11 @@ done
     "$fixture/csrc/gpuseam.c" "$out/fixture-COVERAGE.md" > "$out/fixture-coverage.log" \
     || { cat "$out/fixture-coverage.log"; echo "check-bindings: FAIL tools/wgpugen could not report on the coverage fixture" >&2; exit 1; }
 wrong=""
-for row in wgpuDeviceCreateBuffer:yes wgpuInstanceRequestAdapter:yes wgpuAdapterRelease:yes wgpuInstanceProcessEvents:yes \
+for row in wgpuDeviceCreateBuffer:yes wgpuBufferGetConstMappedRange:yes wgpuInstanceRequestAdapter:yes wgpuAdapterRelease:yes wgpuInstanceProcessEvents:yes \
            wgpuBufferGetSize:no wgpuQueueSubmit:no wgpuBufferMapAsync:no wgpuDeviceDestroy:no wgpuTextureDestroy:no; do
     grep -q "^| \`${row%%:*}\` | [^|]* | ${row##*:} |\$" "$out/fixture-COVERAGE.md" || wrong="$wrong ${row%%:*} (want ${row##*:})"
 done
-grep -q '^\*\*webgpu\.h: 4 of ' "$out/fixture-COVERAGE.md" || wrong="$wrong (want 4 called: $(calledOf "$out/fixture-COVERAGE.md" 'webgpu\.h'))"
+grep -q '^\*\*webgpu\.h: 5 of ' "$out/fixture-COVERAGE.md" || wrong="$wrong (want 5 called: $(calledOf "$out/fixture-COVERAGE.md" 'webgpu\.h'))"
 if [ -n "$wrong" ]; then
     echo "check-bindings: FAIL the coverage report's rules, on tools/wgpugen/tests/coverage:$wrong" >&2
     exit 1

@@ -1380,7 +1380,7 @@ fnptr void WGPUUncapturedErrorCallback(UnsafePtr device, int32 type, WGPUStringV
 
 @generate(zero)
 type extern value WGPUStringView {
-    public UnsafeConstPtr<cchar> data;
+    public UnsafePtr<const cchar> data;
     public usize length;
 }
 
@@ -2405,8 +2405,8 @@ extern fn void wgpuBindGroupLayoutRelease(UnsafePtr bindGroupLayout);
 unsafe fn void bindGroupLayoutRelease(UnsafePtr bindGroupLayout) { wgpuBindGroupLayoutRelease(bindGroupLayout: bindGroupLayout); }
 extern fn void wgpuBufferDestroy(UnsafePtr buffer);
 unsafe fn void bufferDestroy(UnsafePtr buffer) { wgpuBufferDestroy(buffer: buffer); }
-extern fn UnsafeConstPtr wgpuBufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size);
-unsafe fn UnsafeConstPtr bufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size) { return wgpuBufferGetConstMappedRange(buffer: buffer, offset: offset, size: size); }
+extern fn UnsafePtr<const void> wgpuBufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size);
+unsafe fn UnsafePtr<const void> bufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size) { return wgpuBufferGetConstMappedRange(buffer: buffer, offset: offset, size: size); }
 extern fn UnsafePtr wgpuBufferGetMappedRange(UnsafePtr buffer, usize offset, usize size);
 unsafe fn UnsafePtr bufferGetMappedRange(UnsafePtr buffer, usize offset, usize size) { return wgpuBufferGetMappedRange(buffer: buffer, offset: offset, size: size); }
 extern fn int32 wgpuBufferGetMapState(UnsafePtr buffer);

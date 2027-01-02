@@ -1,10 +1,13 @@
-// A fixture for tools/wgpugen's coverage report: three bindings, one per way a binding is referenced. The safe API
-// (src/api.kama) calls deviceCreateBuffer, imports bufferGetSize without calling it, and never names queueSubmit.
+// A fixture for tools/wgpugen's coverage report: three bindings, one per way a binding is referenced, and one whose
+// return type is written with a space. The safe API (src/api.kama) calls deviceCreateBuffer and that one,
+// bufferGetConstMappedRange, imports bufferGetSize without calling it, and never names queueSubmit.
 
-export { deviceCreateBuffer, bufferGetSize, queueSubmit };
+export { deviceCreateBuffer, bufferGetConstMappedRange, bufferGetSize, queueSubmit };
 
 extern fn UnsafePtr wgpuDeviceCreateBuffer(UnsafePtr device, UnsafePtr descriptor);
 unsafe fn UnsafePtr deviceCreateBuffer(UnsafePtr device, UnsafePtr descriptor) { return wgpuDeviceCreateBuffer(device: device, descriptor: descriptor); }
+extern fn UnsafePtr<const void> wgpuBufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size);
+unsafe fn UnsafePtr<const void> bufferGetConstMappedRange(UnsafePtr buffer, usize offset, usize size) { return wgpuBufferGetConstMappedRange(buffer: buffer, offset: offset, size: size); }
 extern fn uint64 wgpuBufferGetSize(UnsafePtr buffer);
 unsafe fn uint64 bufferGetSize(UnsafePtr buffer) { return wgpuBufferGetSize(buffer: buffer); }
 @compileFor(!ARCH_WASM32) extern fn void wgpuQueueSubmit(UnsafePtr queue, usize commandCount, UnsafePtr commands);

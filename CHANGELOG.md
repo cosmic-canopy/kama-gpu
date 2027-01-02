@@ -3,6 +3,21 @@
 All notable changes to `@kama/gpu`. The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.1.3] — 2027-01-02
+
+A program that builds on 0.1.2 needs a newer kama, and no other change.
+
+### Changed
+
+- **It needs kama 0.9.1523 or later,** for kama's `const` rules (its KR-532): `UnsafeConstPtr<T>` is spelled
+  `UnsafePtr<const T>` there and `ConstView<T>` `View<const T>`, and no compiler reads both spellings. The types are the
+  ones they were, so a program that names none of them changes nothing but its compiler.
+- **`module.compilationInfo()` is a `const fn` again:** the request keeps a read-only handle to the module's text, which
+  KR-532 gives, so a program that may only read a module asks it without copying it first. That ends 0.1.1's stopgap.
+- **`@kama/window` `^0.1.1`,** the first version that kama 0.9.1523 compiles.
+
 ## [0.1.2] — 2026-12-31
 
 A program that builds on 0.1.1 needs no change: everything here is new, or the one fault fixed.

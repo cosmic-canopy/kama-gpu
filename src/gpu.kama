@@ -29,7 +29,7 @@
 
 import {
     TextureFormat, VertexFormat,
-    std::collections::DynamicArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::View,
     std::memory::Shared,
     std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
     std::concurrent::Undelivered, std::concurrent::cpuCount, std::time::sleep, std::time::Duration,
@@ -232,7 +232,7 @@ unsafe fn string textOf(const ref InlineArray<uint8>#(512) buf, int32 length) {
 }
 
 // The `length` bytes the seam keeps at `p`, as text.
-unsafe fn string textFrom(UnsafeConstPtr<uint8> p, int32 length) {
+unsafe fn string textFrom(UnsafePtr<const uint8> p, int32 length) {
     if (p == null || length <= 0) { return ""; }
     DynamicArray<uint8> bytes = DynamicArray.empty();
     isize n = cast<isize>(length);
@@ -1298,9 +1298,9 @@ type resource Device implements Copyable<This>(bare: give) {
         string label = copy descriptor.labelText();
         UnsafePtr<uint8> seen = null;
         int32 seenLength = 0;
-        UnsafePtr raw = createShaderModuleOf(device: this.handle, code: cast<UnsafeConstPtr<uint8>>(code.cstr()),
+        UnsafePtr raw = createShaderModuleOf(device: this.handle, code: cast<UnsafePtr<const uint8>>(code.cstr()),
                                              codeLength: cast<int32>(code.length()),
-                                             label: cast<UnsafeConstPtr<uint8>>(label.cstr()),
+                                             label: cast<UnsafePtr<const uint8>>(label.cstr()),
                                              labelLength: cast<int32>(label.length()),
                                              observed: addr(of: seen), observedLength: addr(of: seenLength));
         string observed = textFrom(p: seen, length: seenLength);
@@ -1437,7 +1437,7 @@ type resource Device implements Copyable<This>(bare: give) {
         LoweredPipeline lowered = LoweredPipeline.fromDescription(descriptor: descriptor);
         UnsafePtr job = null;
         UnsafePtr slot = pipelineStart(device: this.handle, state: this.hold.raw(), descriptor: lowered.pointer(),
-                                       refusal: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
+                                       refusal: cast<UnsafePtr<const uint8>>(refused.cstr()),
                                        refusalLength: cast<int32>(refused.length()), job: addr(of: job));
         if (job != null) { this.pool.derefMut().submit(job: CompileJob.make(job: job)); }
         Optional<CompilationRequest> fragmentStage = match (descriptor.fragmentState) {
@@ -1484,7 +1484,7 @@ type resource Device implements Copyable<This>(bare: give) {
         LoweredCompute lowered = LoweredCompute.fromDescription(descriptor: descriptor);
         UnsafePtr job = null;
         UnsafePtr slot = computePipelineStart(device: this.handle, state: this.hold.raw(), descriptor: lowered.pointer(),
-                                              refusal: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
+                                              refusal: cast<UnsafePtr<const uint8>>(refused.cstr()),
                                               refusalLength: cast<int32>(refused.length()), job: addr(of: job));
         if (job != null) { this.pool.derefMut().submit(job: CompileJob.make(job: job)); }
         return ComputePipelineRequest.start(slot: slot, block: this.hold.raw(),
@@ -1559,7 +1559,7 @@ type resource Device implements Copyable<This>(bare: give) {
     // What a backend would end the program on, refused and reported as a validation error where WebGPU reports one
     // (AGENTS.gpu.md item 12, decision 9).
     unsafe fn void refuse(const ref string words) {
-        refuseOn(device: this.handle, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+        refuseOn(device: this.handle, message: cast<UnsafePtr<const uint8>>(words.cstr()), length: cast<int32>(words.length()));
     }
 
     // A bind group layout as `descriptor` describes it (WebGPU's `createBindGroupLayout`; AGENTS.gpu.md item 12,
@@ -1683,12 +1683,12 @@ type resource Queue implements Copyable<This>(bare: give) {
     // `data` written into `buffer` at `offset` (WebGPU's `writeBuffer`; AGENTS.gpu.md item 12, decision 4): before any
     // later submit's work, and seen by any later map. A byte count not a multiple of 4 is refused in the package's words,
     // where a browser would throw, and writes nothing; an offset past 2^53 - 1 is clamped (decision 9).
-    public unsafe fn void writeBuffer(const ref Buffer buffer, uint64 offset, ConstView<uint8> data) {
+    public unsafe fn void writeBuffer(const ref Buffer buffer, uint64 offset, View<const uint8> data) {
         isize n = data.length();
         if (n % 4 != 0) {
             if (this.device != null) {
                 string words = "writeBuffer: ${n} bytes is not a multiple of 4, as WebGPU requires; nothing was written";
-                refuseOn(device: this.device, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+                refuseOn(device: this.device, message: cast<UnsafePtr<const uint8>>(words.cstr()), length: cast<int32>(words.length()));
             }
             return;
         }
@@ -1700,7 +1700,7 @@ type resource Queue implements Copyable<This>(bare: give) {
     // texels wide, from `destination`, laid out in `data` as `layout` says, before any later submit's work. Unlike a
     // buffer's copy into a texture, the rows need no alignment. What WebGPU refuses is a validation error on both legs;
     // an offset past 2^53 - 1 is clamped, where a browser would throw (decision 9).
-    public unsafe fn void writeTexture(const ref TexelCopyTextureInfo destination, ConstView<uint8> data,
+    public unsafe fn void writeTexture(const ref TexelCopyTextureInfo destination, View<const uint8> data,
                                        const ref TexelCopyBufferLayout layout, Extent3D size) {
         WGPUTexelCopyTextureInfo dst = WGPUTexelCopyTextureInfo.zero();
         dst.texture = destination.target.raw();
@@ -1790,7 +1790,7 @@ type value Extent3D {
 // webgpu.h's view of a label: its bytes, borrowed from `text`, which must outlive the call it is handed to.
 unsafe fn WGPUStringView labelOf(const ref string text) {
     WGPUStringView v = WGPUStringView.zero();
-    v.data = cast<UnsafeConstPtr<cchar>>(text.cstr());
+    v.data = cast<UnsafePtr<const cchar>>(text.cstr());
     v.length = cast<usize>(text.length());
     return v;
 }
@@ -1875,7 +1875,7 @@ type resource BufferRead {
     public unsafe const fn DynamicArray<uint8> bytes() {
         DynamicArray<uint8> acc = DynamicArray.empty();
         if (this.slot == null) { return acc; }
-        UnsafeConstPtr<uint8> p = mapBytes(map: this.slot);
+        UnsafePtr<const uint8> p = mapBytes(map: this.slot);
         if (p == null) { return acc; }
         isize n = cast<isize>(this.length);
         acc.reserve(n: n);
@@ -1900,7 +1900,7 @@ unsafe fn FeatureSet featuresOfDevice(UnsafePtr device) {
 // no device, on a handle made elsewhere.
 unsafe fn void refuseThrough(UnsafePtr device, const ref string words) {
     if (device == null) { return; }
-    refuseOn(device: device, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+    refuseOn(device: device, message: cast<UnsafePtr<const uint8>>(words.cstr()), length: cast<int32>(words.length()));
 }
 
 // ---- queries --------------------------------------------------------------------------------------------------------
@@ -2767,9 +2767,9 @@ type resource ShaderModule implements Copyable<This>(bare: give) {
     // The module's compilation messages (WebGPU's `getCompilationInfo`), polled: on the web the browser's, asked once
     // as the module was made and answered a tick or so later; natively the error wgpu-native reported as the module was
     // made, at once, since wgpu-native ends the process on `GetCompilationInfo` (tests/facts). Each is placed in UTF-8
-    // bytes of the WGSL. Not a `const fn` since kama 0.9.1156 (KR-531): the request keeps a handle to the module's text,
-    // and a handle copied out of a `const` place cannot be kept, until kama's KR-532 gives one that stays read-only.
-    public unsafe fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
+    // bytes of the WGSL. The request keeps a read-only handle to the module's text, so a module that may only be read can
+    // be asked.
+    public unsafe const fn CompilationRequest compilationInfo() { return CompilationRequest.make(text: copy this.text); }
 
     unsafe ~ShaderModule() { if (this.handle != null) { shaderModuleRelease(shaderModule: this.handle); } }
 }
@@ -2831,11 +2831,11 @@ type enum CompilationStatus { Pending, Ready(CompilationInfo info), Failed(GpuEr
 // A module's compilation messages on their way: every request of a module and its copies reads the one answer (above).
 // A poll after Ready answers Ready again, with the same messages.
 type resource CompilationRequest {
-    Shared<ShaderText> text;
+    Shared<const ShaderText> text;
 
     friend ShaderModule::compilationInfo[make];
 
-    unsafe ctor make(Shared<ShaderText> text) { this.text = give text; }
+    unsafe ctor make(Shared<const ShaderText> text) { this.text = give text; }
 
     public unsafe const fn CompilationStatus poll() {
         if (answeredAtCreation()) {
@@ -4420,7 +4420,7 @@ type resource CommandEncoder {
         UnsafePtr raw = beginRenderPassOf(encoder: this.handle, descriptor: cast<UnsafePtr>(addr(of: d)));
         if (!refused.isEmpty()) {
             // in the refused values' place, the refusal's carrier (decision 14)
-            refuseInPass(pass: raw, device: this.device, message: cast<UnsafeConstPtr<uint8>>(refused.cstr()),
+            refuseInPass(pass: raw, device: this.device, message: cast<UnsafePtr<const uint8>>(refused.cstr()),
                          length: cast<int32>(refused.length()));
         }
         UnsafePtr heldState = this.hold.raw();
@@ -4595,7 +4595,7 @@ type resource RenderPass {
         renderPassEncoderSetBindGroup(renderPassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                       dynamicOffsetCount: 0, dynamicOffsets: null);
     }
-    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
+    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, View<const uint32> offsets) {
         renderPassEncoderSetBindGroup(renderPassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                       dynamicOffsetCount: cast<usize>(offsets.length()),
                                       dynamicOffsets: cast<UnsafePtr>(offsets.dataPtr()));
@@ -4685,7 +4685,7 @@ type resource RenderPass {
     // A refusal inside the pass (decision 14): reported at its encoder's `finish`, the refused command never reaching
     // the backend. A pass adopted from elsewhere has no device, and refuses unreported.
     unsafe fn void refuse(const ref string words) {
-        refuseInPass(pass: this.pass.raw(), device: this.pass.held(), message: cast<UnsafeConstPtr<uint8>>(words.cstr()),
+        refuseInPass(pass: this.pass.raw(), device: this.pass.held(), message: cast<UnsafePtr<const uint8>>(words.cstr()),
                      length: cast<int32>(words.length()));
     }
     const fn string named() { return "the render pass '" + this.labelled + "'"; }
@@ -4759,7 +4759,7 @@ type resource RenderBundleEncoder {
     public unsafe fn void setBindGroup(uint32 index, const ref BindGroup group) {
         bundleSetBindGroup(bundle: this.handle, index: u31Of(n: index), group: group.raw(), count: 0, offsets: null);
     }
-    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
+    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, View<const uint32> offsets) {
         bundleSetBindGroup(bundle: this.handle, index: u31Of(n: index), group: group.raw(), count: cast<usize>(offsets.length()),
                            offsets: offsets.dataPtr());
     }
@@ -4800,7 +4800,7 @@ type resource RenderBundleEncoder {
     }
 
     unsafe fn void refuse(const ref string words) {
-        bundleRefuse(bundle: this.handle, message: cast<UnsafeConstPtr<uint8>>(words.cstr()), length: cast<int32>(words.length()));
+        bundleRefuse(bundle: this.handle, message: cast<UnsafePtr<const uint8>>(words.cstr()), length: cast<int32>(words.length()));
     }
 
     // The bundle, the encoder spent (WebGPU's `finish`). An error the recording made is reported here, to the device's
@@ -4910,7 +4910,7 @@ type resource ComputePass {
         computePassEncoderSetBindGroup(computePassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                        dynamicOffsetCount: 0, dynamicOffsets: null);
     }
-    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, ConstView<uint32> offsets) {
+    public unsafe fn void setBindGroupWithOffsets(uint32 index, const ref BindGroup group, View<const uint32> offsets) {
         computePassEncoderSetBindGroup(computePassEncoder: this.pass.raw(), groupIndex: u31Of(n: index), group: group.raw(),
                                        dynamicOffsetCount: cast<usize>(offsets.length()),
                                        dynamicOffsets: cast<UnsafePtr>(offsets.dataPtr()));

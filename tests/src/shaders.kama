@@ -89,6 +89,9 @@ fn bool warnsOnThisLeg() { return true; }
 @compileFor(!ARCH_WASM32)
 fn bool warnsOnThisLeg() { return false; }
 
+// A module's compilation info asked by code that may only read the module.
+unsafe fn CompilationRequest askedOf(const ref ShaderModule module) { return module.compilationInfo(); }
+
 // The byte offset of the first `word` in `source`, and of the start of its line.
 fn isize offsetOf(const ref string source, string word) {
     Optional<isize> i = source.find(substring: word);
@@ -365,10 +368,11 @@ type resource ShaderRun {
         this.next(to: next);
     }
 
-    // The copy, asked once the module it was copied from is gone: its own reference keeps the module.
+    // The copy, asked once the module it was copied from is gone: its own reference keeps the module. Asked
+    // through a `const ref`, as code that only reads a module does.
     unsafe fn void askKept(int32 next) {
         match (this.kept) {
-            case Some(value: m): { this.asked = Optional::Some(value: m.compilationInfo()); }
+            case Some(value: m): { this.asked = Optional::Some(value: askedOf(module: m)); }
             case None: { }
         };
         this.next(to: next);

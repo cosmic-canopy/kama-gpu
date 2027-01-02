@@ -22,5 +22,13 @@
 # `Castable<T>` (0.9.1121) and kama run's input fixes (KR-508 to KR-511), changes no source here: none names a
 # renamed type, and no cast goes through a type parameter. CI's emsdk stays 7.0.4. The gate here on its release
 # binary, on the Mac, every leg, and CI the rest.
-KAMA_VERSION=0.9.1126
-KAMA_BUILD=gbe2d5e8c
+# 2027-01-01: 0.9.1126 -> 0.9.1523 (e6635a99), kama's public dev, with every `@kama` package and kyoten at once (its KYR-107;
+# the owner: "This session, all seven"), since no compiler reads both spellings. What moved for this package: kama's
+# KR-532 (0.9.1421 to 0.9.1514). `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, C's `const void*` `UnsafePtr<const void>`
+# and `ConstView<T>` `View<const T>`; and what is read through a `const` place is its read-only form, a handle too.
+# 2027-01-02: 0.9.1523 -> 0.10.0 (13895f30), kama's release, its tag v0.10.0: 15 commits, none of them the language or the
+# manifest: fibers and wakers on macOS, a loop over a field's bytes (0.9.1524), a rebuild that compiles nothing (0.9.1525).
+# No source changed. 0.1.3 is published on it. The manifests' minimum stays 0.9.1523, where a bump raises it: the cases
+# pass on both, and a package asks for no more than it needs.
+KAMA_VERSION=0.10.0
+KAMA_BUILD=g13895f30
