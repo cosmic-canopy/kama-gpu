@@ -33,7 +33,7 @@ import {
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError, gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType,
     gpu::RenderBundle, gpu::RenderBundleEncoder, gpu::RenderBundleEncoderDescriptor,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
-    addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, quietly, readOptions, heapInUse,
+    addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, systemResize, systemShow, quietly, readOptions, heapInUse,
     ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, IndirectRun, BundleRun, sameInfo,
 };
 
@@ -1536,12 +1536,11 @@ type resource SurfaceRun {
             case Err(error: e): {
                 string why = e.message();
                 if (noSurfaceYet()) {
-                    // Natively @kama/window gives only Win32's window a native handle so far, so elsewhere the surface is
-                    // refused in words: X11's, Wayland's and Cocoa's come with its WIN-12 and GPU-11, which make it there,
-                    // and the surface cases after it run.
-                    t.verdict(name: "off Win32, a window gets no surface yet (GPU-11), refused in words",
+                    // @kama/window gives a macOS window no native handle yet, so the surface is refused in words: Cocoa's
+                    // comes with its WIN-12 and GPU-11, which make it there, and the surface cases after it run.
+                    t.verdict(name: "on macOS, a window gets no surface yet (GPU-11), refused in words",
                               why: why == "no surface for this window on this system" ? "" : "refused as `${why}`");
-                    println(s: "skip the surface cases after it: no surface off Win32 until GPU-11");
+                    println(s: "skip the surface cases after it: no surface on macOS until GPU-11");
                 } else {
                     t.verdict(name: "a surface on the window", why: why);
                 }
@@ -1620,6 +1619,7 @@ type resource SurfaceRun {
         SurfaceCapabilities c = match (give held) { case Some(value: x): give x; case None: { this.stage = 9; return; } };
         configureCases(t: t, surface: s, early: e, caps: c, device: d, queue: q);
         areaCases(t: t, window: win, surface: s, instance: inst, device: d, caps: c);
+        systemCases(t: t, window: win, surface: s, device: d, queue: q, caps: c);
         closedCases(t: t, instance: inst, adapter: a, device: d, caps: c);
         this.window = Optional::Some(value: give win);
 
@@ -1703,18 +1703,34 @@ type resource SurfaceRun {
             }
             case None: { }
         };
+        this.closedLast(t: t);
         this.stage = 9;
+    }
+
+    // The program's last window dropped under its surface, then the surface: the system's connection to its display closes
+    // with the window's record, and the surface must be gone by then. The device goes on.
+    unsafe fn void closedLast(ref Check t) {
+        int32 before = windowRecords();
+        this.window = Optional::None;
+        t.verdict(name: "the last window's record outlives it, held by its surface", why: recordsAre(want: before));
+        this.surface = Optional::None;
+        this.early = Optional::None;
+        t.verdict(name: "and goes with the surface's last copy", why: recordsAre(want: before - 1));
+        Device d = match (this.device) { case Some(value: x): copy x; case None: { return; } };
+        Queue q = match (this.queue) { case Some(value: x): copy x; case None: { return; } };
+        CommandEncoder encoder = d.createCommandEncoder();
+        CommandBuffer commands = give encoder.finish();
+        q.submit(commands: give commands);
+        DeviceErrors errs = d.takeErrors();
+        t.verdict(name: "its device still takes work once the window and the surface are gone", why: errorsSaid(errs: errs));
     }
 }
 
-// Natively off Win32, where @kama/window gives a window no native handle yet (its WIN-12), so no surface is made on it
-// until GPU-11. Never on the web, whose canvas has its own.
-@compileFor(OS_WINDOWS)
-fn bool noSurfaceYet() { return false; }
-@compileFor(ARCH_WASM32)
-fn bool noSurfaceYet() { return false; }
-@compileFor(!OS_WINDOWS, !ARCH_WASM32)
+// On macOS, where @kama/window gives a window no native handle yet (its WIN-12), so no surface is made on it until GPU-11.
+@compileFor(OS_MACOS)
 fn bool noSurfaceYet() { return true; }
+@compileFor(!OS_MACOS)
+fn bool noSurfaceYet() { return false; }
 
 @compileFor(ARCH_WASM32)
 fn bool noDisplay() { return false; }
@@ -1900,6 +1916,11 @@ unsafe fn string refusedAs(ref Surface surface, string want) {
 // "" when `surface` gives a frame, cleared and presented; otherwise why not.
 unsafe fn string drawnOnce(ref Surface surface, ref Device device, ref Queue queue) {
     Result<SurfaceTexture, SurfaceError> acquired = surface.acquire();
+    return clearedInto(acquired: give acquired, device: device, queue: queue);
+}
+
+// "" when `acquired` is a frame, which is cleared and presented; otherwise why not.
+unsafe fn string clearedInto(Result<SurfaceTexture, SurfaceError> acquired, ref Device device, ref Queue queue) {
     SurfaceTexture frame = match (give acquired) {
         case Ok(value: f): give f;
         case Err(error: e): { string why = e.message(); return "no frame: ${why}"; }
@@ -1975,7 +1996,7 @@ unsafe fn void areaCases(ref Check t, ref Window window, ref Surface surface, co
     SurfaceConfig preferred = caps.preferred();
     NativeWindow n = window.nativeHandle();
     if (minimise(hwnd: n.window(), minimised: 1) < 0) {
-        println(s: "skip a window with no area: minimising one is asked of Win32 here");
+        println(s: "skip a window with no area: a minimised window has none on Win32 alone");
     } else {
         window.pump();
         Result<Unit, ConfigureError> r = surface.configure(device: device, config: preferred);
@@ -1985,7 +2006,103 @@ unsafe fn void areaCases(ref Check t, ref Window window, ref Surface surface, co
         Result<Unit, ConfigureError> back = surface.configure(device: device, config: preferred);
         t.verdict(name: "restored, it is configured again", why: expectRefusal(got: back, want: "ok"));
     }
-    println(s: "skip a window past maxTextureDimension2D: no system window here is wider than 8192 pixels");
+}
+
+// What the system does to a window behind its program's back, done on X11, whose server takes it from any program: the
+// window resized, hidden, and made wider than a texture may be. wgpu-native reads the window's size itself at every
+// acquire, and the package the size of the last pump, so between the two they differ. An X11 window keeps its size while it
+// is minimised or hidden, so neither is NoArea there, and wgpu says Occluded on Metal alone: frames go on.
+@compileFor(!ARCH_WASM32)
+unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, ref Device device, ref Queue queue,
+                           const ref SurfaceCapabilities caps) {
+    NativeWindow n = window.nativeHandle();
+    Size was = window.framebufferSize();
+    int32 wide = was.width + 80;
+    int32 high = was.height + 40;
+    int32 resized = systemResize(window: n.window(), width: wide, height: high);
+    if (resized < 0) { println(s: "skip a window the system resizes, hides and makes too wide: asked of X11 here"); return; }
+    if (resized == 0) { println(s: "skip a window the system resizes, hides and makes too wide: the window manager keeps its size"); return; }
+    SurfaceConfig config = caps.preferred();
+    t.verdict(name: "a window resized since its last pump answers Outdated, or a frame that says it is suboptimal",
+              why: staleWithin(surface: surface, device: device, queue: queue, frames: 10));
+    Result<Unit, ConfigureError> early = surface.configure(device: device, config: config);
+    t.verdict(name: "configured again before the pump, at the size it had, it is taken, not aborted", why: expectRefusal(got: early, want: "ok"));
+    string heard = pumpedTo(window: window, width: wide, height: high);
+    Result<Unit, ConfigureError> again = surface.configure(device: device, config: config);
+    t.verdict(name: "and after it, at the size it has", why: heard + expectRefusal(got: again, want: "ok"));
+    t.verdict(name: "its frames are then the window's new size", why: frameIs(surface: surface, width: wide, height: high));
+
+    if (systemShow(window: n.window(), shown: false) == 1) {
+        window.pump();
+        string why = "";
+        int32 i = 0;
+        while (i < 3 && why.isEmpty()) { why = drawnOnce(surface: surface, device: device, queue: queue); i = i + 1; }
+        t.verdict(name: "a window the system hides, which keeps its size on X11, is drawn on as before", why: why);
+    } else { println(s: "skip a window the system hides: the window manager keeps it shown"); }
+    systemShow(window: n.window(), shown: true);
+
+    int32 past = 9000;   // past WebGPU's default maxTextureDimension2D, which the run's device has
+    if (systemResize(window: n.window(), width: past, height: 64) == 1) {
+        string told = pumpedTo(window: window, width: past, height: 64);
+        Result<Unit, ConfigureError> tooWide = surface.configure(device: device, config: config);
+        t.verdict(name: "a window wider than the device's maxTextureDimension2D is refused as TooLarge, not aborted",
+                  why: told + expectRefusal(got: tooWide, want: "TooLarge 8192"));
+    } else { println(s: "skip a window past maxTextureDimension2D: the window manager keeps it narrower"); }
+    systemResize(window: n.window(), width: was.width, height: was.height);
+    string home = pumpedTo(window: window, width: was.width, height: was.height);
+    Result<Unit, ConfigureError> back = surface.configure(device: device, config: config);
+    t.verdict(name: "at its first size again, it is configured and drawn on",
+              why: home + expectRefusal(got: back, want: "ok") + drawnOnce(surface: surface, device: device, queue: queue));
+}
+
+@compileFor(ARCH_WASM32)
+unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, ref Device device, ref Queue queue,
+                           const ref SurfaceCapabilities caps) { }
+
+// "" once the window, pumped, says it is `width` by `height`: the server tells the program of a change after it has made
+// it, so the first pump may come too soon. A second at most.
+@compileFor(!ARCH_WASM32)
+unsafe fn string pumpedTo(ref Window window, int32 width, int32 height) {
+    Instant began = monotonicNow();
+    while (began.elapsed().asMillis() < 1000) {
+        window.pump();
+        Size now = window.framebufferSize();
+        if (now.width == width && now.height == height) { return ""; }
+    }
+    return "the window never heard of its new size; ";
+}
+
+// "" when, within `frames`, an acquire on `surface` answers Outdated or a frame that says it is suboptimal: a frame the
+// surface had ready before the window changed may still come first.
+@compileFor(!ARCH_WASM32)
+unsafe fn string staleWithin(ref Surface surface, ref Device device, ref Queue queue, int32 frames) {
+    int32 i = 0;
+    while (i < frames) {
+        Result<SurfaceTexture, SurfaceError> got = surface.acquire();
+        string name = acquireName(got: got);
+        if (name == "Outdated") { return ""; }
+        if (name != "a frame") { return "got ${name}"; }
+        bool stale = match (got) { case Ok(value: f): f.suboptimal(); case Err(error: e): false; };
+        if (stale) { return ""; }
+        string why = clearedInto(acquired: give got, device: device, queue: queue);
+        if (!why.isEmpty()) { return why; }
+        i = i + 1;
+    }
+    return "${frames} frames, none of them suboptimal";
+}
+
+// "" when the next frame of `surface` is `width` by `height`. It is dropped, not presented.
+@compileFor(!ARCH_WASM32)
+unsafe fn string frameIs(ref Surface surface, int32 width, int32 height) {
+    Result<SurfaceTexture, SurfaceError> got = surface.acquire();
+    SurfaceTexture frame = match (give got) {
+        case Ok(value: f): give f;
+        case Err(error: e): { string why = e.message(); return "no frame: ${why}"; }
+    };
+    Texture texture = frame.texture();
+    uint32 wide = texture.width();
+    uint32 high = texture.height();
+    return wide == cast<uint32>(width) && high == cast<uint32>(height) ? "" : "${wide} by ${high}";
 }
 
 @compileFor(ARCH_WASM32)

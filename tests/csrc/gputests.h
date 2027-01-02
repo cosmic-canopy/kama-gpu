@@ -8,6 +8,11 @@
 // Minimises `hwnd` (minimised 1) or restores it (0) without activating it: 1 when done, -1 off Windows and on the web.
 int32_t gputests_minimise(void *hwnd, int32_t minimised);
 
+// On X11, the window's size set, and the window hidden (shown 0) or shown again, by another program than its own, which
+// reads of it at its next pump: 1 when the server says it is so, 0 when a window manager kept it otherwise, -1 off X11.
+int32_t gputests_system_resize(void *window, int32_t width, int32_t height);
+int32_t gputests_system_show(void *window, int32_t shown);
+
 // Natively, the adapters `instance` offers that are not a CPU's (wgpuInstanceEnumerateAdapters on its own backends,
 // each `adapterType` read): 0 on a machine whose only adapter runs in software, as a hosted runner's llvmpipe does. -1 on
 // the web, which lists no adapters.

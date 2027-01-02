@@ -144,18 +144,16 @@ fetchCases() {
 hasLine() { grep -qxF -e "$2" -e "$2"$'\r' "$1"; }
 wasm=0
 if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm=1; fi
-# Natively, @kama/window gives only Win32's window a native handle so far (its WIN-12), so elsewhere an example's surface
-# is refused, in its own words, until GPU-11: held there, so GPU-11 turns the hold red and the example runs.
-onWin32=0
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) onWin32=1 ;; esac
+# @kama/window gives a macOS window no native handle yet (its WIN-12), so there an example's surface is refused, in its
+# own words, until GPU-11: held there, so GPU-11 turns the hold red and the example runs.
 onDarwin=0
 [ "$(uname -s)" != Darwin ] || onDarwin=1
 surfaceRefused() {
     local log="$1" example="$2"
     if hasLine "$log" "$example: no surface for this window on this system"; then
-        echo "ok   off Win32, examples/$example's surface is refused, in its words, until GPU-11"
+        echo "ok   on macOS, examples/$example's surface is refused, in its words, until GPU-11"
     else
-        echo "FAIL off Win32, examples/$example's surface was not refused as it is until GPU-11: its log is $log"
+        echo "FAIL on macOS, examples/$example's surface was not refused as it is until GPU-11: its log is $log"
         failed=1
     fi
 }
@@ -307,12 +305,12 @@ gateCase "a failed build shows its log's end, then is named, and the gate goes o
     $'line 1\nline 2\nline 3\n'"FAIL the crafted program did not build: its log is tests/out/crafted-build.log"$'\n'"failed=1" \
     "$(failed=0; buildFailed "the crafted program" tests/out/crafted-build.log; echo "failed=$failed")"
 printf 'clear: no surface for this window on this system\r\n' > tests/out/crafted-surface.log
-gateCase "off Win32, an example whose surface is refused in its words is held" \
-    "ok   off Win32, examples/clear's surface is refused, in its words, until GPU-11"$'\n'"failed=0" \
+gateCase "on macOS, an example whose surface is refused in its words is held" \
+    "ok   on macOS, examples/clear's surface is refused, in its words, until GPU-11"$'\n'"failed=0" \
     "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
 printf 'clear: 60 frames presented\n' > tests/out/crafted-surface.log
-gateCase "off Win32, an example that made a surface fails the hold, GPU-11's to change" \
-    "FAIL off Win32, examples/clear's surface was not refused as it is until GPU-11: its log is tests/out/crafted-surface.log"$'\n'"failed=1" \
+gateCase "on macOS, an example that made a surface fails the hold, GPU-11's to change" \
+    "FAIL on macOS, examples/clear's surface was not refused as it is until GPU-11: its log is tests/out/crafted-surface.log"$'\n'"failed=1" \
     "$(failed=0; surfaceRefused tests/out/crafted-surface.log clear; echo "failed=$failed")"
 # A log far past any pipe's size, its build line first, as a run's is: read through a pipe, `grep -q` cut the writer
 # off and pipefail failed the line found (macOS's runner).
@@ -359,14 +357,12 @@ esac
 # fallback adapter, and with lavapipe's alone it offers lavapipe), and on macOS it offers none, as Metal offers none
 # natively (measured on macOS's runner: requestAdapter answers null).
 firefoxSays="--no-immediates --no-shader-warnings --huge-buffer-out-of-memory --unnamed-pass-errors --unchecked-depth-slice --unchecked-bundles"
-gateCase "on Windows, Firefox's leg runs the fallback cases, on WARP" "$firefoxSays" \
-    "$(onWin32=1; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
-gateCase "on Linux, Firefox's leg runs the fallback cases, on lavapipe" "$firefoxSays" \
-    "$(onWin32=0; onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "off macOS, Firefox's leg runs the fallback cases, on WARP or on lavapipe" "$firefoxSays" \
+    "$(onDarwin=0; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
 gateCase "on macOS, Firefox's leg offers no fallback adapter, and races a pass's timestamps" "$firefoxSays --no-fallback-adapter --raced-times" \
-    "$(onWin32=0; onDarwin=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
-gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onWin32=0; onDarwin=0; legDifferences chrome-for-testing)"
-gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onWin32=1; onDarwin=0; legDifferences edge)"
+    "$(onDarwin=1; legDifferences firefox | tr '\n' ' ' | sed 's/ $//')"
+gateCase "the pinned Chrome for Testing's leg runs every case" "" "$(onDarwin=0; legDifferences chrome-for-testing)"
+gateCase "Edge's leg, on its own GPU, offers no fallback adapter" "--no-fallback-adapter" "$(onDarwin=0; legDifferences edge)"
 
 step "the roadmap"
 must "tools/check-roadmap.sh" tools/check-roadmap.sh
@@ -431,7 +427,7 @@ else
     must "kama pkg install examples/clear/kama.json" quiet "$KAMA" pkg install examples/clear/kama.json
     if ! "$KAMA" build examples/clear/kama.json -o "tests/out/clear$EXE" > tests/out/build-clear.log 2>&1; then
         buildFailed "examples/clear" tests/out/build-clear.log
-    elif [ "$onWin32" = 1 ]; then
+    elif [ "$onDarwin" = 0 ]; then
         logged "examples/clear, 60 frames" tests/out/run-clear.log "tests/out/clear$EXE" --frames 60
     else
         "tests/out/clear$EXE" --frames 60 > tests/out/run-clear.log 2>&1 || true
@@ -455,7 +451,7 @@ if [ -n "${KAMA_WINDOW_NO_DISPLAY:-}" ]; then
     echo "skip KAMA_WINDOW_NO_DISPLAY is set"
 elif ! "$KAMA" build examples/triangle/kama.json -o "tests/out/triangle$EXE" > tests/out/build-triangle.log 2>&1; then
     buildFailed "examples/triangle" tests/out/build-triangle.log
-elif [ "$onWin32" = 1 ]; then
+elif [ "$onDarwin" = 0 ]; then
     logged "examples/triangle, 60 frames" tests/out/run-triangle.log "tests/out/triangle$EXE" --frames 60
     readBack tests/out/run-triangle.log "native"
 else

@@ -1,4 +1,5 @@
-// gputests.c: gputests.h's bodies. Win32 answers natively on Windows; elsewhere the question answers -1.
+// gputests.c: gputests.h's bodies, but X11's, which are gputests_x11.c's. Win32 answers natively on Windows; elsewhere
+// its question answers -1.
 #include "gputests.h"
 
 #include <stdlib.h>
@@ -14,6 +15,11 @@ int32_t gputests_minimise(void *hwnd, int32_t minimised) {
 }
 #else
 int32_t gputests_minimise(void *hwnd, int32_t minimised) { (void)hwnd; (void)minimised; return -1; }
+#endif
+
+#if !defined(__linux__) || defined(__EMSCRIPTEN__)   // on Linux, gputests_x11.c's
+int32_t gputests_system_resize(void *window, int32_t width, int32_t height) { (void)window; (void)width; (void)height; return -1; }
+int32_t gputests_system_show(void *window, int32_t shown) { (void)window; (void)shown; return -1; }
 #endif
 
 #if defined(__EMSCRIPTEN__)
