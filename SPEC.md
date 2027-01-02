@@ -771,7 +771,7 @@ A surface is what WebGPU presents into, made on an `@kama/window` window.
   texture scaled into the frame. It checks everything against the surface's own answer for the device's adapter before
   WebGPU sees it, since wgpu-native aborts the process on every invalid configure and a browser throws:
   - `NoArea`: the window has no area, as a minimised one has on Win32; the routine answer is to skip frames until it has
-    one. On X11 a minimised window keeps its size, so it is configured as any other;
+    one. On X11 a minimised window keeps its size, so it is configured as any other (`@kama/window`'s WIN-30);
   - `TooLarge(most)`: past the device's `maxTextureDimension2D`, which `DeviceOptions` can raise up to the adapter's;
   - `NotOffered(words)`: a choice the surface does not offer, named, or one the browser refused by throwing, in its
     words: emdawnwebgpu lets the exception out, and the seam catches it, so it never ends the program. The surface keeps

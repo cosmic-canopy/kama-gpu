@@ -2161,10 +2161,14 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       - minimised, covered by another window or unmapped, it draws at the rate it did when shown. wgpu answers `Occluded`
         on Metal alone (its v29.0.1 source), and GNOME keeps a minimised window mapped and at its size, so the window's
         owner alone can say it is minimised (`WM_STATE`, `_NET_WM_STATE_HIDDEN`).
-      - **Not measured: a screen's own refresh.** A virtual display has none, so Fifo never waited, and what it does for a
-        minimised window on a real one is not known.
+      - **Fifo does not wait on every desktop.** On the Linux box's own, an Xorg session whose screens another adapter
+        scans out while the 4090 renders (NVIDIA 590.48.01, PRIME render offload, in a VM), it gives about 4,000 frames a
+        second, shown or minimised, on both 60 Hz screens, as Immediate does. That is the desktop's and not the
+        surface's: an OpenGL window with its swap interval at 1 gives about 4,700 on the 4090 there. A program that must
+        hold a rate there says so itself (`Pace::AtMost(hz:)`). **Not measured:** a desktop whose GPU drives the screen,
+        the Steam Deck's among them.
     - **So frames for a minimised window are still drawn on X11,** as wgpu leaves it. Godot and SDL read it in the window's
-      layer, where this belongs, if it is decided: Godot's `window_can_draw` is false once `_NET_WM_STATE_HIDDEN` is set,
+      layer, where this belongs (`@kama/window`'s WIN-30, the owner, 2027-01-01): Godot's `window_can_draw` is false once `_NET_WM_STATE_HIDDEN` is set,
       and SDL sends `WINDOW_MINIMIZED` and `WINDOW_OCCLUDED`.
     - **The cases ask the X server on a connection of their own,** as another program would (`tests/csrc/gputests_x11.c`), so
       the window's program hears at a later pump than the change, and a case pumps until it does.
