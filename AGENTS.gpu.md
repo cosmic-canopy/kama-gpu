@@ -2186,6 +2186,8 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
       RGBA16Float frame is extended linear sRGB, as Godot's is and as wgpu names it on Vulkan. macOS 26 gives a layer with
       none the same two as its pixel format is set (measured), but its header promises only that a layer with none is not
       colour matched, so the package says it. This Mac's screen is sRGB's own, so a wider one is still to be looked at.
+      The call is in kama under `@compileFor(OS_MACOS)` (`fitLayer`), not two arguments more in every system's configure,
+      which cost `@kama/graphics`' cube 128 B of web code for nothing. Its web build is the one on X11's half to the byte.
     - **Measured first, by a C probe on wgpu-native v29.0.1.1,** small windows opened unfocused, 0.3 to 1.5 s a state:
       - resized and not configured again, an acquire says all is well, and the frame keeps its size, stretched over the
         window: wgpu never says `Outdated` on Metal. friendly-fire-department's note that the layer then stops giving
@@ -2197,7 +2199,7 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **Found as the screen locked itself mid-session:** an example's run of `--frames` waited for ever on a window the
       system never showed. It ends after 10 s with no frame now, and says why.
     - **The cases** change the window by AppKit's own calls (`tests/csrc/gputests_cocoa.m`).
-    - **Mutations: 12 of 12 caught,** two of them once the cases were sharpened: a colour space left out, which macOS 26
+    - **Mutations: 14 of 14 caught,** two of them once the cases were sharpened: a colour space left out, which macOS 26
       fills in, and a view never told to host its layer, which it shows all the same.
 
 ## Rules

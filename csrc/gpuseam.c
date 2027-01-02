@@ -1890,18 +1890,11 @@ extern int32_t gpuseam_web_surface_configure(WGPUSurface surface, const WGPUSurf
 extern int32_t gpuseam_web_canvas_takes(int32_t format);
 #endif
 
-int32_t gpuseam_surface_configure(WGPUSurface surface, int32_t kind, void *window, const WGPUSurfaceConfiguration *config,
-                                  uint8_t *words, int32_t capacity) {
+int32_t gpuseam_surface_configure(WGPUSurface surface, const WGPUSurfaceConfiguration *config, uint8_t *words, int32_t capacity) {
 #if defined(__EMSCRIPTEN__)
-    (void)kind; (void)window;
     return gpuseam_web_surface_configure(surface, config, words, capacity);
 #else
     (void)words; (void)capacity;
-#if defined(__APPLE__)
-    if (kind == 4 && window != NULL) gpuseam_metal_fit(window, (int32_t)config->format);
-#else
-    (void)kind; (void)window;
-#endif
     wgpuSurfaceConfigure(surface, config);
     return -1;
 #endif
