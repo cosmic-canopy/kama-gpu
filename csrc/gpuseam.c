@@ -1933,9 +1933,19 @@ WGPUSurface gpuseam_create_surface(WGPUInstance instance, int32_t kind, void *di
     hwnd.hwnd = window;
     d.nextInChain = &hwnd.chain;
     return wgpuInstanceCreateSurface(instance, &d);
+#elif defined(__linux__)
+    // Xlib's Display and its Window, which is a number and not an address: the handle's pointer holds its value.
+    if (kind != 2) return NULL;
+    WGPUSurfaceSourceXlibWindow xlib;
+    memset(&xlib, 0, sizeof xlib);
+    xlib.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
+    xlib.display = display;
+    xlib.window = (uint64_t)(uintptr_t)window;
+    d.nextInChain = &xlib.chain;
+    return wgpuInstanceCreateSurface(instance, &d);
 #else
     (void)instance; (void)kind; (void)display; (void)window;
-    return NULL;   // X11, Wayland and Metal come with their legs
+    return NULL;   // Cocoa comes with macOS's leg
 #endif
 }
 
