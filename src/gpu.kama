@@ -94,7 +94,7 @@ import {
     gpu::native::scopeDropPopped,
     gpu::native::SURFACE_OK, gpu::native::SURFACE_OCCLUDED, gpu::native::SURFACE_OUTDATED, gpu::native::SURFACE_LOST,
     gpu::native::SURFACE_TIMEOUT, gpu::native::createSurface, gpu::native::acquireSurface, gpu::native::presentSurface,
-    gpu::native::surfaceAddRef, gpu::native::surfaceRelease, gpu::native::configureSurface,
+    gpu::native::surfaceAddRef, gpu::native::surfaceRelease, gpu::native::configureSurface, gpu::native::metalFit,
     gpu::native::surfaceFormatTaken, gpu::native::surfaceGetCapabilities, gpu::native::surfaceCapabilitiesFreeMembers, gpu::native::textureViewIn,
     gpu::native::WGPUSurfaceConfiguration, gpu::native::WGPUSurfaceCapabilities, gpu::native::WGPUStatus,
     gpu::native::WGPUCompositeAlphaMode, gpu::native::WGPUPresentMode,
@@ -5327,17 +5327,15 @@ type resource SurfaceState {
     }
 }
 
-// The seam's number for a window's kind (csrc/gpuseam.h).
-fn int32 kindValue(NativeKind k) {
-    return match (k) {
-        case None: 0;
-        case Win32: 1;
-        case X11: 2;
-        case Wayland: 3;
-        case Cocoa: 4;
-        case Canvas: 5;
-    };
+// What a surface's layer is told before each configure on macOS: its window's scale, and the colour space of frames in
+// `format` (csrc/gpuseam_metal.m). Nothing elsewhere, the web's code least of all.
+@compileFor(OS_MACOS)
+unsafe fn void fitLayer(const ref SurfaceState state, int32 format) {
+    NativeWindow n = state.heldWindow();
+    metalFit(window: n.window(), format: format);
 }
+@compileFor(!OS_MACOS)
+unsafe fn void fitLayer(const ref SurfaceState state, int32 format) { }
 
 // A surface on a window, which WebGPU presents into. It holds the window, so the two drop in either order: once the
 // window's `Window` is dropped the window is closed, and the surface refuses everything that would reach it (Closed).
@@ -5349,7 +5347,14 @@ type resource Surface implements Copyable<This>(bare: give) {
 
     public unsafe ctor Result<Surface, GpuError> make(const ref Instance instance, const ref Window window) {
         NativeWindow n = window.nativeHandle();
-        int32 kind = kindValue(k: n.kind());
+        int32 kind = match (n.kind()) {
+            case None: 0;
+            case Win32: 1;
+            case X11: 2;
+            case Wayland: 3;
+            case Cocoa: 4;
+            case Canvas: 5;
+        };
         UnsafePtr h = createSurface(instance: instance.raw(), kind: kind, display: n.display(), window: n.window());
         if (h == null) {
             // On the web the seam asks the canvas first, so a NULL there is a canvas the browser gives no WebGPU
@@ -5421,9 +5426,9 @@ type resource Surface implements Copyable<This>(bare: give) {
         // A browser may refuse by throwing (GPU-14), which the seam catches: the program hears it, and the surface keeps
         // whatever configure it had.
         InlineArray<uint8>#(512) said = [0; 512];
-        NativeWindow on = this.state.heldWindow();
-        int32 n = configureSurface(surface: this.raw(), kind: kindValue(k: on.kind()), window: on.window(),
-                                   config: cast<UnsafePtr>(addr(of: c)), words: addr(of: said[0]), capacity: MESSAGE_BYTES);
+        fitLayer(state: this.state, format: config.format.value());
+        int32 n = configureSurface(surface: this.raw(), config: cast<UnsafePtr>(addr(of: c)), words: addr(of: said[0]),
+                                   capacity: MESSAGE_BYTES);
         if (n >= 0) {
             string words = textOf(buf: said, length: n);
             return Result::Err(error: ConfigureError::NotOffered(words: give words));

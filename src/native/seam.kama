@@ -17,7 +17,7 @@ export {
     bundleDrawIndirect, bundleDrawIndexedIndirect, bundleRefuse, bundleFinish, bundleDrop,
     scopePush, scopePop, scopeAbandon, scopePopPoll, scopeCaught, scopeKind, scopeLength, scopeMessage, scopeDropPopped,
     SURFACE_OK, SURFACE_OCCLUDED, SURFACE_OUTDATED, SURFACE_LOST, SURFACE_TIMEOUT,
-    createSurface, acquireSurface, presentSurface, textureViewIn, configureSurface, surfaceFormatTaken,
+    createSurface, acquireSurface, presentSurface, textureViewIn, configureSurface, metalFit, surfaceFormatTaken,
     createShaderModuleOf, freeBytes, compilationRequest, compilationPoll, compilationCount, compilationPlace,
     compilationTextLength, compilationText, compilationMessage, compilationDrop,
     pipelineStart, computePipelineStart, pipelinePoll, pipelineHandle, computePipelineHandle, pipelineErrorKind, pipelineErrorLength, pipelineErrorMessage, pipelineDrop,
@@ -260,14 +260,21 @@ unsafe fn UnsafePtr textureViewIn(UnsafePtr texture, int32 format) {
     return gpuseam_texture_view_in(texture: texture, format: format);
 }
 
-extern fn int32 gpuseam_surface_configure(UnsafePtr surface, int32 kind, UnsafePtr window, UnsafePtr config,
-                                          UnsafePtr<uint8> words, int32 capacity);
+extern fn int32 gpuseam_surface_configure(UnsafePtr surface, UnsafePtr config, UnsafePtr<uint8> words, int32 capacity);
 extern fn int32 gpuseam_surface_format_taken(int32 format);
 
-unsafe fn int32 configureSurface(UnsafePtr surface, int32 kind, UnsafePtr window, UnsafePtr config, UnsafePtr<uint8> words,
-                                 int32 capacity) {
-    return gpuseam_surface_configure(surface: surface, kind: kind, window: window, config: config, words: words, capacity: capacity);
+unsafe fn int32 configureSurface(UnsafePtr surface, UnsafePtr config, UnsafePtr<uint8> words, int32 capacity) {
+    return gpuseam_surface_configure(surface: surface, config: config, words: words, capacity: capacity);
 }
+
+// The Metal layer on a macOS window told its window's scale and the colour space of frames in `format`. Nothing elsewhere.
+@compileFor(OS_MACOS)
+extern fn void gpuseam_metal_fit(UnsafePtr window, int32 format);
+@compileFor(OS_MACOS)
+unsafe fn void metalFit(UnsafePtr window, int32 format) { gpuseam_metal_fit(window: window, format: format); }
+@compileFor(!OS_MACOS)
+unsafe fn void metalFit(UnsafePtr window, int32 format) { }
+
 unsafe fn int32 surfaceFormatTaken(int32 format) { return gpuseam_surface_format_taken(format: format); }
 
 extern fn UnsafePtr gpuseam_create_shader_module(UnsafePtr device, UnsafePtr<const uint8> code, int32 code_length,
