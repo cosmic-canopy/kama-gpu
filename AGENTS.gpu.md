@@ -2175,6 +2175,30 @@ is recorded here with its reason, and the owner relays them to kama. **Kept** ma
     - **The surface goes before the window's record.** The last window's record closes the display, and a surface released
       after it ended the program on the 4090 ("buffer overflow detected"). The order was right; a case holds it now.
     - **Mutations: 8 of 8 caught.**
+26. **Built on 2027-01-01: a surface on a Cocoa window (GPU-11, its macOS half)** (kama 0.9.1523, the Mac, an Apple M4), on
+    the handle `@kama/window` answers since its `85b7f93`.
+    - **The package makes the layer** (`csrc/gpuseam_metal.m`): WebGPU draws on a Mac into a `CAMetalLayer`, and
+      `@kama/window` names no GPU. The view hosts it, as GLFW's own Vulkan surface and friendly-fire-department do. It is
+      made once a window and found again after: given a layer of its own, a second surface takes the first's off the view,
+      whose frames then go nowhere while every acquire says all is well.
+    - **Each configure tells the layer two things wgpu-native leaves to its maker** (its v29.0.1 source): the window's
+      scale, and a colour space. Godot and SDL's GPU set the colour space themselves too, sRGB for an 8-bit frame. An
+      RGBA16Float frame is extended linear sRGB, as Godot's is and as wgpu names it on Vulkan. macOS 26 gives a layer with
+      none the same two as its pixel format is set (measured), but its header promises only that a layer with none is not
+      colour matched, so the package says it. This Mac's screen is sRGB's own, so a wider one is still to be looked at.
+    - **Measured first, by a C probe on wgpu-native v29.0.1.1,** small windows opened unfocused, 0.3 to 1.5 s a state:
+      - resized and not configured again, an acquire says all is well, and the frame keeps its size, stretched over the
+        window: wgpu never says `Outdated` on Metal. friendly-fire-department's note that the layer then stops giving
+        frames is not so with wgpu, which sets the drawables' size itself;
+      - hidden, minimised or wholly covered, it answers `Occluded` once the window is pumped, and until then draws on. So
+        does a window just opened, for about 30 ms, and every window while the session is locked;
+      - `Fifo` holds 60 a second on the 60 Hz screen, `Immediate` gives over 500;
+      - a window destroyed before its surface ends nothing.
+    - **Found as the screen locked itself mid-session:** an example's run of `--frames` waited for ever on a window the
+      system never showed. It ends after 10 s with no frame now, and says why.
+    - **The cases** change the window by AppKit's own calls (`tests/csrc/gputests_cocoa.m`).
+    - **Mutations: 12 of 12 caught,** two of them once the cases were sharpened: a colour space left out, which macOS 26
+      fills in, and a view never told to host its layer, which it shows all the same.
 
 ## Rules
 
@@ -2220,8 +2244,7 @@ it is no longer the pinned version, which a policy cannot undo (kyoten's KYR-13,
 160.0 updated itself during a run, and kyoten's Windows machine's had become 161.0.1); and Edge and Chrome as installed
 are left out (`KAMA_BROWSERS_INSTALLED=0`),
 since they run on a real GPU, which a hosted runner has none of. On Linux the gate runs under Xvfb, so a window opens.
-On macOS a window has no native handle until `@kama/window`'s WIN-12, so its surface is refused, in its words, until
-GPU-11: the tests and both examples hold that there, and GPU-11 turns the holds red. The case holding that an
+On macOS the gate draws in windows too, so it needs a session that is not locked (item 26). The case holding that an
 adapter asked for without `forceFallbackAdapter` is not the fallback one is judged by the adapters the machine offers
 (`gputests_hardware_adapters`): where each is a CPU's, as a hosted runner's llvmpipe is, it holds that the request is
 answered by one. In a browser, Firefox's fallback adapter is WARP, Direct3D 12's, so off Windows it offers none, as Metal

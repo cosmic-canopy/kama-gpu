@@ -277,9 +277,15 @@ void gpuseam_device_poll(WGPUDevice device, int32_t wait);
 #define GPUSEAM_SURFACE_ERROR 5
 
 // A surface on a system window, from @kama/window's native handle: `kind` 1 is Win32 (HINSTANCE, HWND), 2 X11 (Xlib's
-// Display*, its Window's number), 5 a canvas selector (NULL, the selector's C string). NULL for a kind this leg cannot
-// make a surface from.
+// Display*, its Window's number), 4 Cocoa (NULL, NSWindow*), whose view is given a Metal layer, 5 a canvas selector (NULL,
+// the selector's C string). NULL for a kind this leg cannot make a surface from.
 WGPUSurface gpuseam_create_surface(WGPUInstance instance, int32_t kind, void *display, void *window);
+#if defined(__APPLE__)
+// gpuseam_metal.m: the Metal layer on an NSWindow's view, made when it has none, and NULL when the window has no view; and
+// that layer told its window's scale and the colour space of frames in `format`.
+void *gpuseam_metal_layer(void *ns_window);
+void gpuseam_metal_fit(void *ns_window, int32_t format);
+#endif
 // The next texture to draw into. Natively, an occluded window sleeps 32 ms before answering OCCLUDED, the way a
 // browser throttles a hidden page (kama's design, decision 4); the web never reports it.
 int32_t gpuseam_surface_acquire(WGPUSurface surface, void **texture, int32_t *suboptimal);
@@ -290,11 +296,12 @@ void gpuseam_surface_present(WGPUSurface surface);
 // linear form it was made to be viewed in. Undefined (0) is the texture's own. Built from the header's own
 // WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT, so no "undefined" sentinel has to be mirrored in kama.
 WGPUTextureView gpuseam_texture_view_in(WGPUTexture texture, int32_t format);
-// Configure `surface` as `config` says: -1 when it is configured, else the length of the words (UTF-8, at most
+// Configure `surface`, which was made on `window`, a handle of `kind`, as `config` says: -1 when it is configured, else the length of the words (UTF-8, at most
 // `capacity` - 1 bytes, terminated in `words`) the browser refused it with by throwing. emdawnwebgpu lets an exception
 // out of a canvas's `configure` (Firefox 160's TypeError for an RGBA16Float canvas, its bug 1834395), which would end
 // the program. Natively wgpu-native reports a bad configure as a validation error, so the answer is always -1.
-int32_t gpuseam_surface_configure(WGPUSurface surface, const WGPUSurfaceConfiguration *config, uint8_t *words, int32_t capacity);
+int32_t gpuseam_surface_configure(WGPUSurface surface, int32_t kind, void *window, const WGPUSurfaceConfiguration *config,
+                                  uint8_t *words, int32_t capacity);
 // ---- a shader module and its compilation messages ----
 
 typedef struct gpuseam_compilation gpuseam_compilation;

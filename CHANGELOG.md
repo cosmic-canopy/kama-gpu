@@ -13,6 +13,10 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   surface, so a program draws in a window there as on Windows. On a Wayland desktop the window is XWayland's. It needs the
   handle `@kama/window` 0.1.1 answers. On X11 a minimised window keeps its size and goes on giving frames, where on Win32
   it has no area.
+- **A surface on macOS** (GPU-11, 2027-01-01): `Surface.make` takes a Cocoa window, over Metal, so a program draws in a
+  window on a Mac too. Its frames are shown in sRGB, as a browser shows a canvas's, whatever the screen's own colours are.
+  A window the system shows none of (hidden, minimised, wholly covered, or any while the session is locked) answers
+  `Occluded`. A resized window answers nothing: configure again when `framebufferSize()` changes, as on every system.
 
 ## [0.1.3] — not yet published
 

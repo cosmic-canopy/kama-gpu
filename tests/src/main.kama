@@ -33,7 +33,8 @@ import {
     gpu::PresentMode, gpu::AlphaMode, gpu::ConfigureError, gpu::QuerySet, gpu::QuerySetDescriptor, gpu::QueryType,
     gpu::RenderBundle, gpu::RenderBundleEncoder, gpu::RenderBundleEncoderDescriptor,
     window::Window, window::WindowError, window::WindowOptions, window::Size, window::NativeWindow,
-    addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, systemResize, systemShow, quietly, readOptions, heapInUse,
+    addDeviceRef, addSurfaceRef, openGlAdapters, statesAlive, windowRecords, minimise, systemResize, systemShow, systemRaise,
+    systemSeen, layerOf, layerDisturb, layerScaled, layerSpace, quietly, readOptions, heapInUse,
     ShaderRun, Verdicts, BindingRun, PipelineRun, PassRun, FallbackRun, LostRun, UploadRun, KeptRun, ComputeRun, QueryRun, IndirectRun, BundleRun, sameInfo,
 };
 
@@ -1525,6 +1526,7 @@ type resource SurfaceRun {
             case Ok(value: x): give x;
             case Err(error: e): { string why = e.message(); t.verdict(name: "a window for the surface cases", why: why); this.stage = 9; return; }
         };
+        toTheTop(t: t, window: win);
         Result<Instance, GpuError> made = Instance.make();
         Instance inst = match (give made) {
             case Ok(value: i): give i;
@@ -1533,20 +1535,7 @@ type resource SurfaceRun {
         Result<Surface, GpuError> onWindow = Surface.make(instance: inst, window: win);
         Surface s = match (give onWindow) {
             case Ok(value: x): give x;
-            case Err(error: e): {
-                string why = e.message();
-                if (noSurfaceYet()) {
-                    // @kama/window gives a macOS window no native handle yet, so the surface is refused in words: Cocoa's
-                    // comes with its WIN-12 and GPU-11, which make it there, and the surface cases after it run.
-                    t.verdict(name: "on macOS, a window gets no surface yet (GPU-11), refused in words",
-                              why: why == "no surface for this window on this system" ? "" : "refused as `${why}`");
-                    println(s: "skip the surface cases after it: no surface on macOS until GPU-11");
-                } else {
-                    t.verdict(name: "a surface on the window", why: why);
-                }
-                this.stage = 9;
-                return;
-            }
+            case Err(error: e): { string why = e.message(); t.verdict(name: "a surface on the window", why: why); this.stage = 9; return; }
         };
         this.early = Optional::Some(value: copy s);
         this.adapterRequest = Optional::Some(value: inst.requestAdapter(options: AdapterOptions.withSurface(surface: s,
@@ -1620,6 +1609,7 @@ type resource SurfaceRun {
         configureCases(t: t, surface: s, early: e, caps: c, device: d, queue: q);
         areaCases(t: t, window: win, surface: s, instance: inst, device: d, caps: c);
         systemCases(t: t, window: win, surface: s, device: d, queue: q, caps: c);
+        layerCases(t: t, window: win, surface: s, instance: inst, device: d, queue: q, caps: c);
         closedCases(t: t, instance: inst, adapter: a, device: d, caps: c);
         this.window = Optional::Some(value: give win);
 
@@ -1725,12 +1715,6 @@ type resource SurfaceRun {
         t.verdict(name: "its device still takes work once the window and the surface are gone", why: errorsSaid(errs: errs));
     }
 }
-
-// On macOS, where @kama/window gives a window no native handle yet (its WIN-12), so no surface is made on it until GPU-11.
-@compileFor(OS_MACOS)
-fn bool noSurfaceYet() { return true; }
-@compileFor(!OS_MACOS)
-fn bool noSurfaceYet() { return false; }
 
 @compileFor(ARCH_WASM32)
 fn bool noDisplay() { return false; }
@@ -2012,7 +1996,7 @@ unsafe fn void areaCases(ref Check t, ref Window window, ref Surface surface, co
 // window resized, hidden, and made wider than a texture may be. wgpu-native reads the window's size itself at every
 // acquire, and the package the size of the last pump, so between the two they differ. An X11 window keeps its size while it
 // is minimised or hidden, so neither is NoArea there, and wgpu says Occluded on Metal alone: frames go on.
-@compileFor(!ARCH_WASM32)
+@compileFor(!ARCH_WASM32, !OS_MACOS)
 unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, ref Device device, ref Queue queue,
                            const ref SurfaceCapabilities caps) {
     NativeWindow n = window.nativeHandle();
@@ -2058,6 +2042,123 @@ unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, 
 @compileFor(ARCH_WASM32)
 unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, ref Device device, ref Queue queue,
                            const ref SurfaceCapabilities caps) { }
+
+// The same on macOS, whose answers are others: wgpu-native never says Outdated on Metal, and a surface its program does not
+// configure again is stretched over the window; a window the system shows nothing of answers Occluded.
+@compileFor(OS_MACOS)
+unsafe fn void systemCases(ref Check t, ref Window window, ref Surface surface, ref Device device, ref Queue queue,
+                           const ref SurfaceCapabilities caps) {
+    NativeWindow n = window.nativeHandle();
+    Size was = window.framebufferSize();
+    int32 wide = was.width + 80;
+    int32 high = was.height + 40;
+    SurfaceConfig config = caps.preferred();
+    string resized = systemResize(window: n.window(), width: wide, height: high) == 1 ? "" : "the system kept its size; ";
+    string heard = pumpedTo(window: window, width: wide, height: high);
+    t.verdict(name: "a window resized and not configured again gives its frames at the size they had, never Outdated",
+              why: resized + heard + frameIs(surface: surface, width: was.width, height: was.height));
+    Result<Unit, ConfigureError> again = surface.configure(device: device, config: config);
+    t.verdict(name: "configured again, its frames are the window's new size",
+              why: expectRefusal(got: again, want: "ok") + frameIs(surface: surface, width: wide, height: high));
+
+    string hid = systemShow(window: n.window(), shown: false) == 1 ? "" : "the system kept it shown; ";
+    string gone = seenWithin(window: window, want: false);
+    t.verdict(name: "a window the system hides answers Occluded", why: hid + gone + refusedAs(surface: surface, want: "Occluded"));
+    Result<Unit, ConfigureError> under = surface.configure(device: device, config: config);
+    t.verdict(name: "and is configured all the same, its size being what it was", why: expectRefusal(got: under, want: "ok"));
+    string shown = systemShow(window: n.window(), shown: true) == 1 ? "" : "the system kept it hidden; ";
+    string seen = seenWithin(window: window, want: true);
+    t.verdict(name: "shown again, it is drawn on", why: shown + seen + drawnOnce(surface: surface, device: device, queue: queue));
+
+    int32 past = 9000;   // past WebGPU's default maxTextureDimension2D, which the run's device has
+    string widened = systemResize(window: n.window(), width: past, height: 64) == 1 ? "" : "the system kept its size; ";
+    string told = pumpedTo(window: window, width: past, height: 64);
+    Result<Unit, ConfigureError> tooWide = surface.configure(device: device, config: config);
+    t.verdict(name: "a window wider than the device's maxTextureDimension2D is refused as TooLarge, not aborted",
+              why: widened + told + expectRefusal(got: tooWide, want: "TooLarge 8192"));
+    systemResize(window: n.window(), width: was.width, height: was.height);
+    string home = pumpedTo(window: window, width: was.width, height: was.height) + seenWithin(window: window, want: true);
+    Result<Unit, ConfigureError> back = surface.configure(device: device, config: config);
+    t.verdict(name: "at its first size again, it is configured and drawn on",
+              why: home + expectRefusal(got: back, want: "ok") + drawnOnce(surface: surface, device: device, queue: queue));
+}
+
+// The layer a surface draws into on macOS, which the package puts on the window's view: one a window, so a second surface
+// on it takes nothing from the first, and told the window's scale and the frames' colour space at every configure.
+@compileFor(OS_MACOS)
+unsafe fn void layerCases(ref Check t, ref Window window, ref Surface surface, const ref Instance instance, ref Device device,
+                          ref Queue queue, const ref SurfaceCapabilities caps) {
+    NativeWindow n = window.nativeHandle();
+    SurfaceConfig config = caps.preferred();
+    layerDisturb(window: n.window());
+    Result<Unit, ConfigureError> r = surface.configure(device: device, config: config);
+    t.verdict(name: "a configure gives the window's layer the window's scale",
+              why: expectRefusal(got: r, want: "ok") + (layerScaled(window: n.window()) ? "" : "its scale is another"));
+    t.verdict(name: "and sRGB's colour space, as a canvas has", why: spaceIs(window: n, want: 1));
+    bool floats = false;
+    foreach (TextureFormat f in caps.formats()) { if (f == TextureFormat::RGBA16Float) { floats = true; } }
+    if (floats) {
+        SurfaceConfig linear = config;
+        linear.format = TextureFormat::RGBA16Float;
+        linear.viewFormat = TextureFormat::RGBA16Float;
+        Result<Unit, ConfigureError> l = surface.configure(device: device, config: linear);
+        t.verdict(name: "frames of 16-bit floats are linear, past 1 too, as on Vulkan",
+                  why: expectRefusal(got: l, want: "ok") + spaceIs(window: n, want: 2) + drawnOnce(surface: surface, device: device, queue: queue));
+    } else { println(s: "skip frames of 16-bit floats: the surface does not offer them"); }
+
+    UnsafePtr layer = layerOf(window: n.window());
+    string second = secondSurface(window: window, instance: instance, device: device, queue: queue, config: config);
+    t.verdict(name: "a second surface on the window is drawn on", why: second);
+    t.verdict(name: "on the layer the first has", why: layer != null && layerOf(window: n.window()) == layer ? "" : "the window's layer is another");
+    Result<Unit, ConfigureError> onFirst = surface.configure(device: device, config: config);
+    t.verdict(name: "and the first is drawn on after it", why: expectRefusal(got: onFirst, want: "ok") + drawnOnce(surface: surface, device: device, queue: queue));
+}
+@compileFor(!OS_MACOS)
+unsafe fn void layerCases(ref Check t, ref Window window, ref Surface surface, const ref Instance instance, ref Device device,
+                          ref Queue queue, const ref SurfaceCapabilities caps) { }
+
+// "" when a surface made on `window` beside another is configured and gives a frame; dropped after.
+@compileFor(OS_MACOS)
+unsafe fn string secondSurface(ref Window window, const ref Instance instance, ref Device device, ref Queue queue,
+                               const ref SurfaceConfig config) {
+    Result<Surface, GpuError> made = Surface.make(instance: instance, window: window);
+    Surface s = match (give made) {
+        case Ok(value: x): give x;
+        case Err(error: e): { string why = e.message(); return why; }
+    };
+    Result<Unit, ConfigureError> r = s.configure(device: device, config: config);
+    return expectRefusal(got: r, want: "ok") + drawnOnce(surface: s, device: device, queue: queue);
+}
+
+@compileFor(OS_MACOS)
+unsafe fn string spaceIs(const ref NativeWindow window, int32 want) {
+    int32 got = layerSpace(window: window.window());
+    return got == want ? "" : "its colour space is ${got}, not ${want}";
+}
+
+// On macOS a window under another program's gives no frames, so the tests' window is put over them, without the focus, and
+// the system must say it shows it: a locked session or a sleeping screen shows none.
+@compileFor(OS_MACOS)
+unsafe fn void toTheTop(ref Check t, ref Window window) {
+    NativeWindow n = window.nativeHandle();
+    systemRaise(window: n.window());
+    string why = seenWithin(window: window, want: true);
+    t.verdict(name: "the system shows the tests' window", why: why.isEmpty() ? "" : why + "is the session locked, or the screen asleep?");
+}
+@compileFor(!OS_MACOS)
+unsafe fn void toTheTop(ref Check t, ref Window window) { }
+
+// "" once the system shows some of the window (`want` true) or none of it, which it says at a pump. Two seconds at most.
+@compileFor(OS_MACOS)
+unsafe fn string seenWithin(ref Window window, bool want) {
+    NativeWindow n = window.nativeHandle();
+    Instant began = monotonicNow();
+    while (began.elapsed().asMillis() < 2000) {
+        window.pump();
+        if (systemSeen(window: n.window()) == want) { return ""; }
+    }
+    return want ? "the system shows none of it after 2 s; " : "the system still shows it after 2 s; ";
+}
 
 // "" once the window, pumped, says it is `width` by `height`: the server tells the program of a change after it has made
 // it, so the first pump may come too soon. A second at most.

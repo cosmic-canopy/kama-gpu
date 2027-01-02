@@ -4,7 +4,8 @@
 // its live window records the same way, so a test can see a surface hold its window. Adopting a surface or a view the
 // package also holds needs an `AddRef` the same way.
 
-export { addDeviceRef, addSurfaceRef, addViewRef, statesAlive, windowRecords, minimise, systemResize, systemShow, heapInUse, compileWorkersAlive,
+export { addDeviceRef, addSurfaceRef, addViewRef, statesAlive, windowRecords, minimise, systemResize, systemShow, systemRaise,
+          systemSeen, layerOf, layerDisturb, layerScaled, layerSpace, heapInUse, compileWorkersAlive,
           pipelinesAlive, compilePause, destroyDevice, commandBuffersKept, objectsKept, privateBytes, openGlAdapters, hardwareAdapters,
           wgpuNativeMajor, madeUsage, timestampPeriod };
 
@@ -15,6 +16,12 @@ extern "gputests.h";
 extern fn int32 gputests_minimise(UnsafePtr hwnd, int32 minimised);
 extern fn int32 gputests_system_resize(UnsafePtr window, int32 width, int32 height);
 extern fn int32 gputests_system_show(UnsafePtr window, int32 shown);
+extern fn int32 gputests_system_raise(UnsafePtr window);
+extern fn int32 gputests_system_seen(UnsafePtr window);
+extern fn UnsafePtr gputests_layer(UnsafePtr window);
+extern fn void gputests_layer_disturb(UnsafePtr window);
+extern fn int32 gputests_layer_scaled(UnsafePtr window);
+extern fn int32 gputests_layer_space(UnsafePtr window);
 extern fn int64 gputests_heap_in_use();
 extern fn int64 gputests_command_buffers_kept(UnsafePtr instance);
 extern fn int64 gputests_objects_kept(UnsafePtr instance);
@@ -44,12 +51,23 @@ unsafe fn int32 windowRecords() { return winseam_live_records(); }
 // Minimises the system window `hwnd` (1) or restores it (0) without activating it, so a test never takes the focus: 1
 // when done, -1 where the question is not asked of the system (off Windows, and on the web).
 unsafe fn int32 minimise(UnsafePtr hwnd, int32 minimised) { return gputests_minimise(hwnd: hwnd, minimised: minimised); }
-// On X11, the system window's size set, or the window hidden and shown again, from outside the program, which reads of it
-// at its next pump: 1 when the server says it is so, 0 when a window manager kept it otherwise, -1 off X11.
+// The system window's size in pixels set, or the window hidden and shown again, never given the focus: 1 when the system
+// says it is so, 0 when it kept it otherwise, -1 off X11 and macOS. On X11 it is done from outside the program, which
+// reads of it at its next pump; on macOS at once.
 unsafe fn int32 systemResize(UnsafePtr window, int32 width, int32 height) {
     return gputests_system_resize(window: window, width: width, height: height);
 }
 unsafe fn int32 systemShow(UnsafePtr window, bool shown) { return gputests_system_show(window: window, shown: shown ? 1 : 0); }
+// On macOS, the window put over every other program's without the focus, and whether the system shows any of it, which it
+// tells at a pump: a window under another gives no frames there.
+unsafe fn void systemRaise(UnsafePtr window) { gputests_system_raise(window: window); }
+unsafe fn bool systemSeen(UnsafePtr window) { return gputests_system_seen(window: window) == 1; }
+// On macOS, the Metal layer the window's view hosts (null: none), its scale and colour space set wrong, whether its scale is
+// its window's, and its colour space: 0 none, 1 sRGB, 2 extended linear sRGB, 3 another.
+unsafe fn UnsafePtr layerOf(UnsafePtr window) { return gputests_layer(window: window); }
+unsafe fn void layerDisturb(UnsafePtr window) { gputests_layer_disturb(window: window); }
+unsafe fn bool layerScaled(UnsafePtr window) { return gputests_layer_scaled(window: window) == 1; }
+unsafe fn int32 layerSpace(UnsafePtr window) { return gputests_layer_space(window: window); }
 // The bytes the C heap holds in use on the web (-1 natively).
 unsafe fn int64 heapInUse() { return gputests_heap_in_use(); }
 // Natively, the command buffers wgpu-native's registry keeps for `instance`'s programs: one finished and released

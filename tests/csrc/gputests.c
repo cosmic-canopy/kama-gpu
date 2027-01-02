@@ -1,5 +1,5 @@
-// gputests.c: gputests.h's bodies, but X11's, which are gputests_x11.c's. Win32 answers natively on Windows; elsewhere
-// its question answers -1.
+// gputests.c: gputests.h's bodies, but X11's, which are gputests_x11.c's, and macOS's, which are gputests_cocoa.m's. Win32
+// answers natively on Windows; elsewhere its question answers -1.
 #include "gputests.h"
 
 #include <stdlib.h>
@@ -17,9 +17,18 @@ int32_t gputests_minimise(void *hwnd, int32_t minimised) {
 int32_t gputests_minimise(void *hwnd, int32_t minimised) { (void)hwnd; (void)minimised; return -1; }
 #endif
 
-#if !defined(__linux__) || defined(__EMSCRIPTEN__)   // on Linux, gputests_x11.c's
+#if defined(__EMSCRIPTEN__) || (!defined(__linux__) && !defined(__APPLE__))   // gputests_x11.c's and gputests_cocoa.m's
 int32_t gputests_system_resize(void *window, int32_t width, int32_t height) { (void)window; (void)width; (void)height; return -1; }
 int32_t gputests_system_show(void *window, int32_t shown) { (void)window; (void)shown; return -1; }
+#endif
+
+#if defined(__EMSCRIPTEN__) || !defined(__APPLE__)   // gputests_cocoa.m's
+int32_t gputests_system_raise(void *window) { (void)window; return -1; }
+int32_t gputests_system_seen(void *window) { (void)window; return -1; }
+void *gputests_layer(void *window) { (void)window; return NULL; }
+void gputests_layer_disturb(void *window) { (void)window; }
+int32_t gputests_layer_scaled(void *window) { (void)window; return -1; }
+int32_t gputests_layer_space(void *window) { (void)window; return -1; }
 #endif
 
 #if defined(__EMSCRIPTEN__)
